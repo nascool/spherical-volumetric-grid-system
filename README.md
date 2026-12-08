@@ -19,36 +19,52 @@ Alur kerja dan alat audit untuk membuat aset 3D karakter Roblox **100% dari kode
 
 ---
 
-## Perjalanan Nyata (Real): Dari Sebelum Pakai Grid Hingga Hasil Lengkap
+## Perjalanan Nyata (Real): Dari Hanya Script Sebelum Grid Hingga Hasil Lengkap
 
-### Tahap 0 — Sebelum Pakai Grid (Kondisi Awal)
-Di awal proyek, model dibuat hanya dengan melihat hasil utuh dari kamera biasa tanpa alat ukur. Masalah yang langsung muncul di lapangan:
-- **Tebak-tebakan ukuran:** *"kelihatannya agak kebesaran"* tidak bisa diterjemahkan ke angka pasti.
-- **Bentuk kaku & kebesaran ("sepatu badut"):** karena anggota badan R15 berbentuk kotak, membungkusnya begitu saja membuat sepatu dan baju tampak kotak, melayang, atau terlalu lebar.
-- **Tembus kulit saat gerak (clipping):** saat karakter berjalan, berlari, atau melompat, bagian pantat (`LowerTorso`), sudut paha/betis, atau pergelangan kaki menembus keluar outfit, dan bagian sepatu tinggi ikut terpotong saat sendi ankle menekuk.
+### Fase A — Sebelum Pakai Grid (Hanya Script Biasa)
+Di awal proyek, aset dibuat langsung dengan script tanpa grid ukur. Hasil nyatanya terlihat jelas pada angka & visual berikut:
+- Lebar sepatu membengkak `1,39×` lebar kaki, panjang `1,64×`, dan sol menembus lantai (`FloorGap = -0,233 stud`).
+- Bentuk sol & kerah atas terlihat **kaku kotak (boxy)** dan terasa seperti "sepatu badut" karena menebak ukuran dari mata saja.
+
+![Fase A - Hanya script sebelum pakai grid](docs/images/00a-script-only-before-grid.jpg)
+
+---
+
+### Fase B — Ukur Kaki Avatar Asli Pakai Grid Halus (Tanpa Outfit)
+Langkah koreksi pertama: **lepas semua outfit**, lalu pasang grid halus 7× (`major kuning = 0,100 stud`, `minor cyan = 0,0143 stud`) tepat di kaki asli avatar R15 + titik hijau di sendi mata kaki (`RightAnkle`).
+- Dari sini langsung didapat data presisi: `RightFoot = 0,721 × 0,820 × 1,243 stud`, jarak telapak → mata kaki `0,471 stud`, serta tinggi lengkungan punggung kaki di setiap irisan Z (`0,328 → 0,471 → 0,718 → 0,820 → 0,796 → 0,717`).
+
+![Fase B - Ukur kaki avatar pakai grid halus](docs/images/00b-bare-foot-grid7x.jpg)
+
+---
+
+### Fase C — Sepatu Mode Transparan di Atas Kaki Asli + Grid
+Sepatu dipasang kembali dalam **mode transparan (`Transparency = 0,45`)** di atas kaki asli dan grid halus.
+- Dengan cara ini langsung terlihat persis seberapa dekat kulit sepatu membungkus ujung jari, punggung kaki, dan tumit avatar (`X = 1,17×`, `Z = 1,10×`, `FloorGap = -0,050`), sehingga ukuran bisa dirampingkan agar benar-benar pas tanpa kebesaran.
+
+![Fase C - Sepatu transparan di atas kaki avatar + grid](docs/images/00c-transparent-shoe-grid7x.jpg)
+
+---
+
+### Fase D — Pengembangan ke Empat Tahap SVGS (Grid XYZ + Bola Kamera Fibonacci)
+
+#### Tahap 0 — Tanpa grid (perbandingan visual)
+Melihat model utuh dari kamera biasa saja tanpa alat ukur: cepat, tapi tidak bisa membaca selisih milimeter/stud secara objektif.
 
 ![Tahap 0 - Tanpa grid](docs/images/01-no-grid.png)
 
----
-
-### Tahap 1 — Grid Kecil 0,1 Stud
-Memasang grid 0,1 stud tepat di bidang tengah anggota badan (garis kuning tiap 0,5 stud; biru tiap 0,1 stud) dan kotak merah = batas asli bagian tubuh R15 (`src/FitDebug.luau`).
-- **Perubahan nyata:** ukuran langsung bisa **dibaca sebagai angka** (lebar, tinggi, jarak sol ke lantai, dan selisih terhadap kotak merah dalam satuan 0,01–0,1 stud).
+#### Tahap 1 — Dengan grid kecil 0,1 stud
+Grid 0,1 stud dipasang di bidang tengah anggota badan (kuning tiap 0,5; biru tiap 0,1) dan kotak merah = ukuran asli bagian tubuh (`src/FitDebug.luau`). Sekarang ukuran bisa **dibaca sebagai angka**: lebar, tinggi, dan selisih terhadap kotak merah.
 
 ![Tahap 1 - Grid kecil 0.1 stud](docs/images/02-small-grid.png)
 
----
-
-### Tahap 2 — Grid dengan Sumbu XYZ Lokal
-Menambahkan tiga sumbu lokal berwarna (**X merah**, **Y hijau**, **Z biru**) dengan tanda tiap 0,5 stud mengikuti orientasi lokal limb (bukan arah dunia).
-- **Perubahan nyata:** istilah *"depan / samping / atas / tumit / jari"* tidak lagi ambigu saat karakter berputar atau menekuk, dan pengukuran konsisten antar-avatar.
+#### Tahap 2 — Grid dengan sumbu XYZ lokal
+Tiga sumbu berwarna (**X merah**, **Y hijau**, **Z biru**) dengan tanda tiap 0,5 stud memakai kerangka lokal limb (bukan arah dunia), jadi "depan/samping/atas" tidak ambigu dan konsisten antar-avatar.
 
 ![Tahap 2 - Grid XYZ](docs/images/03-xyz-grid.png)
 
----
-
-### Tahap 3 — Grid XYZ + Bola Kamera Fibonacci & Sampling Adaptif (SVGS Penuh)
-Mengelilingi objek dengan bola kamera **Fibonacci sphere** (titik kuning tersebar merata 360° pada jarak & FOV sama) ditambah **sampling grid adaptif** (quadtree: sel besar di area datar, sel rapat di sudut, sambungan, dan celah). Raycast otomatis memeriksa apakah ada permukaan kulit yang terbuka (`FitAudit.Run`), dan `Sweep` mengujinya di berbagai pose gerak.
+#### Tahap 3 — Grid XYZ + Bola Kamera Fibonacci & Sampling Adaptif (SVGS Penuh)
+Bola mengelilingi objek; titik kamera disebar merata 360° dengan **Fibonacci sphere** (kuning) pada jarak & FOV sama sehingga tidak ada sudut terlewat. Di dalam volume itu, **sampling grid adaptif** (quadtree) menaruh sel rapat di sudut/sambungan/celah, lalu raycast otomatis mendeteksi kulit yang terbuka (`FitAudit.Run`) dan `Sweep` mengujinya di pose lari/lompat.
 
 ![Tahap 3 - Grid XYZ + bola kamera](docs/images/04-xyz-sphere.png)
 
@@ -56,7 +72,7 @@ Fungsi kunci di `src/FitAudit.luau`: `SphereViews`, `Adaptive`, `BoxFaces`, `Aud
 
 ---
 
-### Tahap 4 — Hasil Akhir Lengkap di Roblox Studio (106 Varian Terverifikasi)
+### Fase E — Hasil Akhir Lengkap di Roblox Studio (106 Varian Terverifikasi)
 
 Setelah semua temuan grid diterapkan ke 5 slot outfit (baju default Roblox dilepas seluruhnya agar setiap celah kulit langsung terlihat):
 
@@ -114,7 +130,7 @@ Rincian kronologis lengkap ada di [`HISTORY.md`](HISTORY.md).
 | `skill/SKILL.md` | Panduan/skill siap pakai untuk agen AI |
 | `examples/` | Kode produksi nyata dari ReefCast (`SmoothFishingApparel.luau`, `SmoothOutfitVisual.luau` — butuh modul proyek, bukan standalone) |
 | `docs/OUTFIT-PRINCIPLES.md` | Prinsip fit, geometri, gerak, tampilan, dan checklist verifikasi |
-| `docs/images/` | 11 foto nyata dari Tahap 0 (tanpa grid) hingga hasil akhir 106 varian |
+| `docs/images/` | 14 foto nyata dari hanya script sebelum grid, ukur kaki grid 7×, sepatu transparan, 4 tahap SVGS, hingga hasil akhir 106 varian |
 | [`HISTORY.md`](HISTORY.md) | Riwayat pengembangan lengkap per tanggal |
 
 ---
