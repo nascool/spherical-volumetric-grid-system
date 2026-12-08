@@ -30,3 +30,9 @@ Dates are 2026 (Roblox project **ReefCast**, author: **Nugraha Andriawan**).
 
 ## Next (Production Scaling)
 - Bake/upload generated meshes as Roblox `MeshId` assets to remove the client runtime `EditableMesh` cap completely when many players wear full 5-slot sets + rods simultaneously.
+
+## Boot fit iterations (2026-12-08, detail)
+Owner feedback rounds on the brown Deck boot: too big, sole too tall, sides boxy (convex preferred), then "still too big, not snug on the skin, ugly boxy side".
+Root cause: the R15 `LowerLeg` is a box-cornered MeshPart, so any round shell that covers its corners must be 1.1-1.4x oversized.
+Iterations: rounded-rect shaft, oval, superellipse with pillow and corner seams, then **hide the real `LowerLeg`, snug barrel-profile shell (k about 1.0-1.05) plus a skin-colour cylinder above the cuff**.
+Last verified in Studio: the snug-oval version (shaft +3%/+2% over leg, body +8% over foot). The barrel profile is in `examples/` but was not photographed before the Studio connection dropped.
