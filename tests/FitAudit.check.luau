@@ -1,6 +1,6 @@
 --!nocheck
--- Run: lune run tests/FitAudit.check.luau   (standalone, pure math of shared/Modeling/FitAudit)
-local FitAudit = require("../shared/Modeling/FitAudit")
+-- Run: lune run tests/FitAudit.check.luau   (standalone, pure math of src/FitAudit)
+local FitAudit = require("../src/FitAudit")
 
 -- 1. sphere views: all on the sphere, spread over both hemispheres
 local v = FitAudit.SphereViews(24, 5)
