@@ -1,4 +1,4 @@
-# Case Study: Toyota Sprinter Trueno AE86 (1986) in Roblox with SVGS
+# Case Study: AE86-style Benchmark for SVGS (unofficial research demonstration)
 
 A second, independent use of SVGS: a **drivable car** (not a wearable) built procedurally with `EditableMesh` lofting, no Blender. It was done in a separate Roblox Studio baseplate (not the ReefCast project) by a different AI agent (Gemini + Roblox Studio MCP) following the SVGS method.
 
@@ -41,7 +41,7 @@ What it was good for: a **volumetric sanity check** — roof line, windshield/fa
 
 ## Results
 
-Final model `v12` (`Workspace.Toyota_AE86_GT_Apex` in the Gemini session's baseplate): two seats (RHD driver + passenger), RWD drive script, flush pop-up headlights with `Motor6D` animation, panda two-tone band over the wheel arches, hollow 3D tyres with 8-spoke rims, brake discs and calipers.
+Final model `v12` (`Workspace.AE86_Benchmark` in the Gemini session's baseplate): two seats (RHD driver + passenger), RWD drive script, flush pop-up headlights with `Motor6D` animation, panda two-tone band over the wheel arches, hollow 3D tyres with 8-spoke rims, brake discs and calipers.
 
 ![Final 3/4 front-right](images/02-final-3q-front-right.jpg)
 
