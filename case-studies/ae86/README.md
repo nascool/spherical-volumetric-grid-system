@@ -2,6 +2,8 @@
 
 A second, independent use of SVGS: a **drivable car** (not a wearable) built procedurally with `EditableMesh` lofting, no Blender. It was done in a separate Roblox Studio baseplate (not the ReefCast project) by a different AI agent (Gemini + Roblox Studio MCP) following the SVGS method.
 
+> **Unofficial research demonstration.** This is a technical benchmark of the SVGS method, not a product. It is not affiliated with, endorsed by, or sponsored by Toyota Motor Corporation. "Toyota", "Sprinter Trueno" and "AE86" are names/trademarks of their respective owners and are used only to describe the real car being studied. The car model itself and its build scripts are intentionally **not** distributed in this repo; the MIT license covers the SVGS code and scripts only, not the car design, and nothing here is cleared for commercial use of a Toyota replica.
+
 > **Provenance / honesty.** The numbers below (angles, similarity scores, iteration notes) come from that session's own documentation. They were **not independently re-measured** for this repo. The reference images are **AI-generated** (green-screen "studio" renders), so they are not true orthographic photos or blueprints.
 
 ![Reference: AI-generated studio render, front-right 3/4](images/00-reference-front-right-3q.jpg)

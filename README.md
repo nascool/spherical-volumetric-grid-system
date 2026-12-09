@@ -1,6 +1,6 @@
 # Spherical Volumetric Grid System (SVGS)
 
-**Author: Nugraha Andriawan** · English ([Ringkasan Bahasa Indonesia di bawah](#ringkasan-bahasa-indonesia))
+**Author: Nugraha Andriawan**
 
 A **100% code-only (Luau)** workflow and verification toolkit for building and fitting Roblox R15 3D wearables **without Blender**. Born out of necessity on a laptop that couldn't run Blender smoothly, SVGS was used in production for a personal Roblox fishing game (**ReefCast**) to build **106 verified outfit variants** (gloves, hats, vests/jackets, pants/waders, shoes/boots, plus procedural fishing rods and reels) that stay snug on R15 avatars — even during full run and jump animations.
 
@@ -151,7 +151,3 @@ Full chronological breakdown in [`HISTORY.md`](HISTORY.md).
 ## License
 MIT (see [`LICENSE`](LICENSE)) — Copyright (c) 2026 **Nugraha Andriawan**.
 
----
-
-## Ringkasan Bahasa Indonesia
-**Spherical Volumetric Grid System (SVGS)** adalah alur kerja dan alat audit **100% dari kode Luau tanpa Blender** untuk membangun outfit & gear karakter R15 Roblox — **lebih cepat** (iterasi hitungan detik), **lebih ringan** (berjalan di laptop ringan, 1 `EditableMesh` di-clone per slot), dan **mudah diimplementasikan** (auto-fit OBB limb). Repo ini mendokumentasikan perjalanan nyata lengkap dari hanya script sebelum grid, ukur kaki asli pakai grid 7×, mode sepatu transparan, 4 tahap SVGS, hingga **106 varian outfit terverifikasi** di Roblox Studio (termasuk uji gerak lari dengan 0% kulit/pantat tembus).
