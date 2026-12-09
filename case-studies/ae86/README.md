@@ -8,6 +8,8 @@ A second, independent use of SVGS: a **drivable car** (not a wearable) built pro
 
 ![Reference: AI-generated studio render, front-right 3/4](images/00-reference-front-right-3q.jpg)
 
+*Reference images (green-screen panels) were generated with Google Gemini. License plates, emblems and badge text have been pixelated.*
+
 ## Pipeline (mapped to SVGS)
 
 | SVGS step | What was done on the AE86 |
