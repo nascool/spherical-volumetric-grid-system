@@ -26,7 +26,7 @@ A second, independent use of SVGS: a **drivable car** (not a wearable) built pro
 Added to SVGS from this case. Instead of eyeballing, all 10 views are turned into binary silhouette masks and a voxel grid is **carved**: a voxel survives only if it projects inside the silhouette in the views.
 
 - Grid: `34 × 28 × 72 = 68,544` voxels; kept rule: inside **all 5 axis views** and **≥ 3 of 5 diagonal views**.
-- Reported result: `33,584` solid voxels, `10,765` surface voxels. Exported as 36 Z-slices × 24 rays (`scripts/ae86_10view_carved_rings.lua`).
+- Reported result: `33,584` solid voxels, `10,765` surface voxels. The script can export the hull as 36 Z-slices × 24 rays (a Luau ring table); that output file is intentionally not included in this repo.
 - Rendered next to the model (cyan = carved hull, right = model `v12`):
 
 ![Visual hull vs model](images/01-visual-hull-vs-model.jpg)
@@ -58,7 +58,6 @@ Side-by-side reference vs model, four views (image files are named `v8` but were
 | Path | Description |
 |---|---|
 | `scripts/svgs_10view_space_carving.ps1` | PowerShell + System.Drawing: chroma-key masks, voxel carving, surface export |
-| `scripts/ae86_10view_carved_rings.lua` | Carved hull as Luau ring table (36 slices × 24 points) |
 | `scripts/svgs_ref_grid.py` | Overlay measurement grid on a reference image |
 | `images/` | Reference, hull comparison, final renders, 4-view comparisons |
 
