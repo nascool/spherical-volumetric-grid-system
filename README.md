@@ -134,7 +134,7 @@ Full chronological breakdown in [`HISTORY.md`](HISTORY.md).
 | `src/SmoothMeshBuilder.luau` | Lofted ring & tube builder → Roblox `EditableMesh` |
 | `tests/FitAudit.check.luau` | Standalone pure-math test (runs headless in Lune) |
 | `skill/SKILL.md` | Reusable skill guide for AI coding agents |
-| `examples/` | Real production scripts from ReefCast (`SmoothFishingApparel.luau`, `SmoothOutfitVisual.luau` — depends on project modules, not standalone) |
+| `examples/` | Real production scripts from ReefCast (`SmoothFishingApparel.luau`, `SmoothOutfitVisual.luau`, `PatternTexture.luau` (32×32 mermaid emblem) — depends on project modules, not standalone) |
 | [`case-studies/ae86/`](case-studies/ae86/README.md) | Second case study: drivable Toyota AE86 with multi-view silhouette carving (visual hull), images and scripts |
 | `docs/OUTFIT-PRINCIPLES.md` | Fit, geometry, motion, visual, and verification checklist |
 | `docs/images/` | 14 real progression photos from script-only before grid → 7× bare-foot grid → transparent fit → 4 SVGS stages → final 106-variant results |

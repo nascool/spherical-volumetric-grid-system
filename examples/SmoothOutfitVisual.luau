@@ -12,7 +12,7 @@ local PatternTexture = require(script.Parent.PatternTexture)
 
 local OutfitVisual = {}
 
-export type EquipSlot = "Headgear" | "Torso" | "LeftArm" | "RightArm" | "LeftGlove" | "RightGlove" | "LeftBoot" | "RightBoot" | "Footwear" | "Pants"
+export type EquipSlot = "Headgear" | "Torso" | "LeftArm" | "RightArm" | "LeftGlove" | "RightGlove" | "LeftBoot" | "RightBoot" | "Footwear" | "Pants" | "Charm"
 
 export type AttachmentSpec = {
 	Slot: EquipSlot,
@@ -30,6 +30,7 @@ export type AttachmentSpec = {
 	OBBFit: boolean?, -- generic OBB-fit (Torso/Jacket/Boot); shares equipOBBFit with HatFit
 	FootPairFit: boolean?, -- 1-EM footwear cloned & scaled to LeftFoot + RightFoot (+ optional 0-EM LowerLeg boot collar)
 	PantsFit: boolean?, -- 1-EM articulated pants cloned & scaled to UpperLeg (+ LowerLeg) + 0-EM LowerTorso pelvis/belt
+	CharmFit: boolean?, -- 0-EM wrist charm / watch fitted in LeftLowerArm OBB frame
 	ShaftBuilderFn: ((parent: Instance, origin: CFrame, legHalf: Vector3?) -> Instance)?, -- Deck boot calf shaft, built in LowerLeg space
 	SleeveBuilderFn: ((parent: Instance, origin: CFrame, armHalf: Vector3?) -> Instance)?, -- optional 1-EM sleeve cloned & scaled onto all 4 arm segments
 	SleeveTrimColor: Color3?,
@@ -414,6 +415,24 @@ if pantsStyles then
 			PantsGender = st.Gender,
 			PantsDetail = st.Detail,
 			BuilderFn = (SmoothFishingApparel :: any)["BuildSmoothPants" .. fullKey],
+		}
+	end
+end
+
+-- Register all 24 OBB-fitted Slot 6 Wrist Charms & Watches (4 models x 6 Male/Female themes; 0 EditableMeshes!)
+local charmStyles = (SmoothFishingApparel :: any).CharmStyles
+if charmStyles then
+	for fullKey in pairs(charmStyles) do
+		local itemKey = "SmoothCharm" .. fullKey
+		ITEM_SPECS[itemKey] = {
+			Slot = "Charm",
+			TemplateName = itemKey,
+			LimbName = "LeftLowerArm",
+			ScaleRatio = Vector3.one,
+			OffsetRatio = Vector3.zero,
+			RotationDeg = Vector3.zero,
+			CharmFit = true,
+			BuilderFn = (SmoothFishingApparel :: any)["BuildSmoothCharm" .. fullKey],
 		}
 	end
 end
@@ -864,6 +883,9 @@ local function equipOBBFit(character: Model, spec: AttachmentSpec, limb: BasePar
 						cuff.CanTouch = false
 						cuff.Massless = true
 						cuff.CFrame = armCF * CFrame.new(0, -armHalf.Y * 0.72, 0)
+						local csm = Instance.new("SpecialMesh")
+						csm.MeshType = Enum.MeshType.Cylinder
+						csm.Parent = cuff
 						cuff.Parent = sleeveClone
 						local weld = Instance.new("WeldConstraint")
 						weld.Part0 = arm
@@ -1048,7 +1070,7 @@ local function equipFootPair(character: Model, spec: AttachmentSpec, parent: Ins
 
 				-- Main calf shaft wrapping LowerLeg with 0 poke-through on all 4 sides
 				-- Deck shaft hugs the leg (1.06x; the 1.14x block was +14% = "kebesaran"); Wading keeps 1.14 for its laces/collar
-				local shaftK = if spec.ShoeShape == "Deck" then 1.10 else 1.14
+				local shaftK = if spec.ShaftBuilderFn then 1.06 elseif spec.ShoeShape == "Deck" then 1.10 else 1.14
 				local meshShaft = false
 				if spec.ShaftBuilderFn then
 					-- rounded-rect loft (1 EM, built once in LowerLeg space, cloned & scaled to each leg)
@@ -1122,12 +1144,12 @@ local function equipFootPair(character: Model, spec: AttachmentSpec, parent: Ins
 					-- Wading boot: padded oval top collar + back pull-tab + 5 criss-cross X-laces & 10 metallic eyelets on front (-Z)
 					local collarCol = if isFemale then Color3.fromHex("#6e523c") else Color3.fromHex("#2c2420")
 					local laceCol = if isFemale then Color3.fromHex("#9a80b0") else Color3.fromHex("#28201a")
-					legPart("PaddedCollar", Vector3.new(lw * 1.24, lh * 0.14, ld * 1.24), CFrame.new(0, topY, 0), collarCol, Enum.Material.SmoothPlastic, true)
-					legPart("WadingPullTab", Vector3.new(lw * 0.15, lh * 0.16, ld * 0.10), CFrame.new(0, topY + 0.02, ld * 0.62), collarCol, Enum.Material.SmoothPlastic, true)
+					legPart("PaddedCollar", Vector3.new(lw * (if meshShaft then 1.04 else 1.24), lh * (if meshShaft then 0.09 else 0.14), ld * (if meshShaft then 1.04 else 1.24)), CFrame.new(0, topY, 0), collarCol, Enum.Material.SmoothPlastic, true)
+					legPart("WadingPullTab", Vector3.new(lw * 0.15, lh * 0.16, ld * 0.10), CFrame.new(0, topY + 0.02, ld * (if meshShaft then 0.57 else 0.62)), collarCol, Enum.Material.SmoothPlastic, true)
 					for i = 0, 4 do
 						local f = i / 4
 						local ly = (shaftY - shaftH * 0.36) + f * (shaftH * 0.72)
-						local lz = -ld * 0.59
+						local lz = -ld * (if meshShaft then 0.535 else 0.59)
 						legPart("LaceA" .. i, Vector3.new(lw * 0.48, lh * 0.04, ld * 0.06), CFrame.new(0, ly, lz) * CFrame.Angles(0, 0, math.rad(14)), laceCol, Enum.Material.SmoothPlastic, true)
 						legPart("LaceB" .. i, Vector3.new(lw * 0.48, lh * 0.04, ld * 0.06), CFrame.new(0, ly, lz) * CFrame.Angles(0, 0, math.rad(-14)), laceCol, Enum.Material.SmoothPlastic, true)
 						for _, s in ipairs({ -1, 1 }) do
@@ -1138,8 +1160,8 @@ local function equipFootPair(character: Model, spec: AttachmentSpec, parent: Ins
 
 				-- Embroidered pixel-art badge on the outer side of each calf shaft (0 EM)
 				local xOut = if side == "Left" then -1 else 1
-				local bw = (if isWideBadge then 0.36 else 0.30) * lw * 1.4
-				local bh = (if isWideBadge then 0.20 else 0.30) * lw * 1.4
+				local bw = (if isWideBadge then 0.36 elseif badgeKind == "Mermaid" then 0.40 else 0.30) * lw * 1.4
+				local bh = (if isWideBadge then 0.20 elseif badgeKind == "Mermaid" then 0.40 else 0.30) * lw * 1.4
 				local bPart = legPart("ShaftBadge", Vector3.new(0.01, bh, bw), CFrame.new(xOut * (lw * 0.5 * shaftK + 0.01), shaftY + shaftH * 0.08, 0), Color3.new(1, 1, 1))
 				bPart.Transparency = 1
 				PatternTexture.ApplyBadge(bPart, if xOut > 0 then Enum.NormalId.Right else Enum.NormalId.Left, badgeKind)
@@ -1309,6 +1331,42 @@ local function equipPants(character: Model, spec: AttachmentSpec, parent: Instan
 	return pantsModel
 end
 
+-- 0-EM OBB-fitted wrist charm / watch: uses getMeshOBB(LeftLowerArm) and expands radially when a sleeved jacket is worn so the charm ALWAYS sits ON TOP OF the jacket sleeve!
+local function hasSleevedJacket(character: Model): boolean
+	local folder = character:FindFirstChild("EquippedSmoothOutfit")
+	if not folder then
+		return false
+	end
+	return folder:FindFirstChild("LeftLowerArmSleeve", true) ~= nil
+end
+
+local function equipCharm(character: Model, spec: AttachmentSpec, limb: BasePart, parent: Instance): Instance?
+	local armObb = getMeshOBB(limb)
+	local armCF = limb.CFrame * armObb.CF
+	local rawHalf = armObb.Size / 2
+	-- If wearing a sleeved jacket, expand X/Z to hug cleanly OUTSIDE the oval sleeve & storm cuff (0% corner poke-through, 0% side overhang!)
+	local onJacket = hasSleevedJacket(character)
+	local sleeveMul = if onJacket then 1.22 else 1.0
+	local armHalf = Vector3.new(rawHalf.X * sleeveMul, rawHalf.Y, rawHalf.Z * sleeveMul)
+	local originCF = if onJacket then armCF * CFrame.new(0, -0.06 * rawHalf.Y, 0) else armCF
+	local model = spec.BuilderFn(parent, originCF, armHalf)
+	if model == nil then
+		return nil
+	end
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			desc.Anchored = false
+			desc.CanCollide = false
+			desc.Massless = true
+			local w = Instance.new("WeldConstraint")
+			w.Part0 = limb
+			w.Part1 = desc
+			w.Parent = desc
+		end
+	end
+	return model
+end
+
 function OutfitVisual.EquipItem(character: Model, itemKey: string): Instance?
 	local spec = ITEM_SPECS[itemKey]
 	if not spec then
@@ -1342,6 +1400,8 @@ function OutfitVisual.EquipItem(character: Model, itemKey: string): Instance?
 		built = equipFootPair(character, spec, visualFolder :: Folder)
 	elseif spec.PantsFit then
 		built = equipPants(character, spec, visualFolder :: Folder)
+	elseif spec.CharmFit then
+		built = equipCharm(character, spec, limb, visualFolder :: Folder)
 	elseif spec.HatFit or spec.OBBFit then
 		built = equipOBBFit(character, spec, limb, visualFolder :: Folder)
 	else
@@ -1353,8 +1413,20 @@ function OutfitVisual.EquipItem(character: Model, itemKey: string): Instance?
 	built:SetAttribute("EquipSlot", spec.Slot)
 	built:SetAttribute("ItemKey", itemKey)
 
-	if not spec.GloveFit and not spec.HatFit and not spec.OBBFit and not spec.FootPairFit and not spec.PantsFit then
+	if not spec.GloveFit and not spec.HatFit and not spec.OBBFit and not spec.FootPairFit and not spec.PantsFit and not spec.CharmFit then
 		fitAndWeldToLimb(built, limb, spec)
+	end
+	-- If a Torso jacket was just equipped/changed, automatically re-fit any worn Charm so it sits ON TOP of sleeves!
+	if spec.Slot == "Torso" then
+		for _, child in ipairs((visualFolder :: Folder):GetChildren()) do
+			if child:GetAttribute("EquipSlot") == "Charm" then
+				local charmKey = child:GetAttribute("ItemKey")
+				if type(charmKey) == "string" then
+					OutfitVisual.EquipItem(character, charmKey)
+				end
+				break
+			end
+		end
 	end
 	return built
 end

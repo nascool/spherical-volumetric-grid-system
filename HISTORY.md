@@ -40,3 +40,4 @@ Last verified in Studio: the snug-oval version (shaft +3%/+2% over leg, body +8%
 ## 2026-12-09 - AE86 case study
 - Added case-studies/ae86 (drivable car, 10-view silhouette carving / visual hull, 200x100 grid).
 - SVGS skill: new optional step 3b (multi-view carving) with limits; references must be labelled (photo / blueprint / AI render).
+- Synced examples/ with the latest Wading boot (hidden limb + convex barrel shaft) and the 32x32 mermaid emblem (PatternTexture.luau added).

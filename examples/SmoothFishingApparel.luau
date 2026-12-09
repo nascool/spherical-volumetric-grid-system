@@ -64,7 +64,14 @@ export type PantsStyle = {
 	TileStuds: number?,
 	Detail: "BlueCamo" | "TanKnit" | "BrownLeather" | "PinkPolka" | "CoralMermaid" | "LavenderQuilt",
 }
--- Look-only parameters of the claw glove (principles: a variant changes colours/pattern/details, never the construction).
+export type CharmShape = "Watch" | "Band" | "Paracord" | "Beaded"
+export type CharmStyle = {
+	Gender: "Male" | "Female",
+	Shape: CharmShape,
+	TrimColor: Color3,
+	AccentColor: Color3,
+	Detail: "BlueCamo" | "TanKnit" | "BrownLeather" | "PinkPolka" | "CoralMermaid" | "LavenderQuilt",
+}
 export type GloveStyle = {
 	BodyColor: Color3?,
 	CuffColor: Color3?,
@@ -428,13 +435,14 @@ end
 -- The palm/fingers keep the full hand thickness (no skin beside the fingers); only grooves/tips are shaped. palmSide mirrors the thumb.
 local GLOVE_DEFAULT_HS = Vector3.new(0.3766, 0.4453, 0.3865) -- default R15 hand half-extents
 local ROD_R = 0.155 -- held rod radius (rod mesh is ~0.28-0.33 thick); the palm groove and finger loops keep clear of it
-local function buildGlove(parent: Instance, origin: CFrame, palmSide: number, name: string, handHalf: Vector3?, grip: Vector2?, rod: { Origin: Vector3, Dir: Vector3 }?, style: GloveStyle?, armHalf: Vector3?): Model
+-- 6B. SVGS v2 GLOVE (Proportional anatomical palm + arched knuckles + tapered 4 fingers & thumb + snug true-oval cuff + tailored stitching)
+-- Still strictly 1 EditableMesh per glove (2 EM per pair) + 0-EM true-oval SpecialMesh.Cylinder cuff & precision seams.
+local function buildGlove(parent: Instance, origin: CFrame, palmSide: number, name: string, handHalf: Vector3?, _grip: Vector2?, rod: { Origin: Vector3, Dir: Vector3 }?, style: GloveStyle?, armHalf: Vector3?): Model
 	local model = Instance.new("Model")
 	model.Name = name
 
 	local hs = handHalf or GLOVE_DEFAULT_HS
 	local sx, sy, sz = hs.X / GLOVE_DEFAULT_HS.X, hs.Y / GLOVE_DEFAULT_HS.Y, hs.Z / GLOVE_DEFAULT_HS.Z
-	-- Design coords (y=0 at the wrist, hand below) -> body frame (origin at hand centre), scaled to this hand.
 	local function P(pts: { Vector3 }): { Vector3 }
 		local out: { Vector3 } = {}
 		for i, p in pts do
@@ -443,41 +451,45 @@ local function buildGlove(parent: Instance, origin: CFrame, palmSide: number, na
 		return out
 	end
 
-	-- Rounded rectangle ring (half-sizes hx, hz, corner radius r), 48 points.
-	local function rrect(center: Vector3, hx: number, hz: number, r: number): { Vector3 }
+	-- Soft organic rounded-oval cross-section with gentle dorsal crown (back of hand) and ergonomic palm contour
+	local function organicPalmRing(y: number, hx: number, hz: number, cornerFrac: number, dorsalCrown: number): { Vector3 }
 		local pts: { Vector3 } = {}
 		local segs = 48
+		local rx = hx * cornerFrac
+		local rz = hz * cornerFrac
+		local ix = math.max(0.005, hx - rx)
+		local iz = math.max(0.005, hz - rz)
 		for i = 0, segs - 1 do
 			local t = (i / segs) * math.pi * 2
-			local q = Vector3.new(math.cos(t) * 0.62, 0, math.sin(t) * 0.62)
-			local c0 = Vector3.new(math.clamp(q.X, -(hx - r), hx - r), 0, math.clamp(q.Z, -(hz - r), hz - r))
-			local n = (q - c0).Unit
-			table.insert(pts, center + c0 + n * r)
+			local ct, st = math.cos(t), math.sin(t)
+			local bx = math.sign(ct) * math.min(math.abs(ct) * 1.45, 1) * ix + ct * rx
+			local bz = math.sign(st) * math.min(math.abs(st) * 1.45, 1) * iz + st * rz
+			-- Subtle convex crown on the back of the hand (-palmSide), tapering smoothly to 0 at edges
+			local u = bx * palmSide
+			if u < 0 and dorsalCrown > 0 then
+				local zFactor = math.max(0, 1 - (bz / math.max(hz, 0.01)) ^ 2)
+				bx = bx - palmSide * dorsalCrown * zFactor
+			end
+			table.insert(pts, Vector3.new(bx, y, bz))
 		end
 		return pts
 	end
 
-	local px, pz = GLOVE_DEFAULT_HS.X * 1.06, GLOVE_DEFAULT_HS.Z * 1.06 -- palm half-extents (design units)
+	-- Skin-tight / ngepress athletic fit (slimmer than chunky R15 hand block; real Hand is hidden while gloved)
+	local px, pz = GLOVE_DEFAULT_HS.X * 0.82, GLOVE_DEFAULT_HS.Z * 0.88
 	local body = SmoothMeshBuilder.new(name .. "Body", (style and style.BodyColor) or Color3.fromHex("#3b6e94"), Enum.Material.SmoothPlastic)
 	if style and style.Tile then
-		body.UVTile = style.TileStuds or 0.4 -- studs per texture tile (one pattern period)
+		body.UVTile = style.TileStuds or 0.4
 	end
 
-	-- FIST body (modelled for a rod/grip running along the hand's Y axis, like a Roblox tool grip): one rounded block with four finger bands
-	-- STACKED ALONG Y (index nearest the wrist .. pinky at the bottom), separated by shallow grooves. Same footprint as the hand box
-	-- everywhere (no skin at the sides); the bottom end is rounded, the top end disappears under the cuff.
-	-- k scales the footprint. faceOnly = the scale applies only on the PALM-side face (finger bumps show only there, like a real fist);
-	-- the back of the hand, the sides and the ends keep the full footprint, so they stay smooth and are not read as a clenched fist.
-	-- Rod channel: when a rod is held it lies on the palm face along rod.Dir; the palm face gets a smooth groove around that line so the
-	-- rod sits IN the finger curl (half embedded) instead of cutting through the glove.
+	-- Exact rod-channel half-pipe groove: 0 vertices ever enter the rod cylinder (ROD_R + 0.012)
 	local function channel(pts: { Vector3 }): { Vector3 }
 		if not rod then
 			return pts
 		end
 		local D, O = rod.Dir :: Vector3, rod.Origin :: Vector3
 		local hyp = math.sqrt(D.Y * D.Y + D.Z * D.Z)
-		-- half-pipe groove: the slab never enters the cylinder (rod radius + 1 cm) around the rod axis, so the rod rests IN it, not through it
-		local uA, rc = O.X * palmSide, ROD_R + 0.01
+		local uA, rc = O.X * palmSide, ROD_R + 0.012
 		for i, q in pts do
 			local dist = math.abs((q.Y - O.Y) * D.Z - (q.Z - O.Z) * D.Y) / hyp
 			if dist < rc then
@@ -489,15 +501,11 @@ local function buildGlove(parent: Instance, origin: CFrame, palmSide: number, na
 		end
 		return pts
 	end
-	-- CLAW HAND (Roblox-style, like the reference): a smooth palm/back block + four finger loops that curl toward the PALM side + a thumb.
-	-- With a held rod, the fingers' stacking axis (z) is rotated to the rod axis and every finger loop is centred ON the rod line, so the
-	-- fingers wrap the rod (the claw bends by alpha around the rod origin; the stem next to the palm stays put). Without a rod: open claw.
-	local function ringAt(y: number, k: number): { Vector3 }
-		local cornerR = (if rod then 0.17 else 0.14) * k
-		local pts = P(rrect(Vector3.new(0, y, 0), px * k, pz * k, cornerR))
-		-- Smoothly expand from back-slab (in the rod zone) to full wrist section near y >= -0.17 so no gap/skin shows inside the cuff.
-		local baseF = if rod then (px - 0.05) / (2 * px) else 0.86
-		local wristBlend = math.clamp((y + 0.23) / 0.18, 0, 1) -- reaches full centred section by y = -0.05
+
+	local function ringAt(y: number, kx: number, kz: number, crown: number): { Vector3 }
+		local pts = P(organicPalmRing(y, px * kx, pz * kz, 0.46, crown))
+		local baseF = if rod then (px - 0.03) / (2 * px) else 0.90
+		local wristBlend = math.clamp((y + 0.24) / 0.20, 0, 1)
 		local f = baseF + (1.0 - baseF) * wristBlend
 		for i, q in pts do
 			local u = q.X * palmSide
@@ -505,25 +513,28 @@ local function buildGlove(parent: Instance, origin: CFrame, palmSide: number, na
 		end
 		return channel(pts)
 	end
-	local PB = if rod then -0.77 else -0.47 -- palm block bottom (design y): with a rod the block is ~0.55 W tall (like the reference) so the fingers grow out of its wall
+
+	-- Sleek anatomical palm loft: slim from wrist to knuckles (0 clown-glove bloat!)
+	local PB = if rod then -0.50 else -0.46
 	local rings: { { Vector3 } } = {
-		ringAt(PB, 0.86),
-		ringAt(PB + 0.015, 0.95),
-		ringAt(PB + 0.04, 1.0),
+		ringAt(PB, 0.76, 0.86, 0.005),
+		ringAt(PB + 0.025, 0.90, 0.95, 0.008),
+		ringAt(PB + 0.06, 0.95, 0.98, 0.010),
 	}
-	-- Only add intermediate body rings that lie strictly above PB + 0.04 (fixes folded/inverted lower slab when not rod).
-	for _, ry in { -0.69, -0.63, -0.57, -0.51, -0.45, -0.41, -0.35, -0.29, -0.23, -0.17 } do
-		if ry > PB + 0.045 then
-			table.insert(rings, ringAt(ry, 1.0))
+	for _, ry in { -0.37, -0.31, -0.25, -0.19, -0.13 } do
+		if ry > PB + 0.065 then
+			local archW = if ry <= -0.28 then 0.96 elseif ry <= -0.19 then 0.90 else 0.83
+			local crown = if ry <= -0.25 then 0.010 else 0.006
+			table.insert(rings, ringAt(ry, archW, archW, crown))
 		end
 	end
-	-- Stop right at the green wrist line (y = 0.00) and pull inward to x=0 so 0 pixels poke above/outside the cuff on all 4 sides.
-	table.insert(rings, ringAt(-0.11, 0.90))
-	table.insert(rings, ringAt(-0.05, 0.78))
-	table.insert(rings, ringAt(0.00, 0.68))
+	-- Tight athletic wrist taper tucked cleanly inside the slim oval cuff
+	table.insert(rings, ringAt(-0.08, 0.78, 0.82, 0.003))
+	table.insert(rings, ringAt(-0.03, 0.72, 0.76, 0.001))
+	table.insert(rings, ringAt(0.01, 0.66, 0.70, 0.0))
 	body:LoftRings(rings, true, true)
 
-	local uC, yC, alpha = 0, -0.62, 0 -- finger-loop centre (u = distance toward the palm side, design y) and claw bend about X
+	local uC, yC, alpha = 0, -0.62, 0
 	local pivot: Vector3 = P({ Vector3.new(palmSide * uC, yC, 0) })[1]
 	if rod then
 		local d = (rod.Dir :: Vector3).Unit
@@ -532,16 +543,16 @@ local function buildGlove(parent: Instance, origin: CFrame, palmSide: number, na
 		end
 		alpha = math.atan2(-d.Y, d.Z)
 		pivot = rod.Origin :: Vector3
-		uC = pivot.X * palmSide / sx -- signed (toward the palm = +): loop centre sits exactly on the rod axis
+		uC = pivot.X * palmSide / sx
 		yC = pivot.Y / sy - GLOVE_DEFAULT_HS.Y
 	end
 	local function smooth01(t: number): number
 		t = math.clamp(t, 0, 1)
 		return t * t * (3 - 2 * t)
 	end
-	-- blocky finger bar along a path (rounded-square section like the Roblox claw hand, parallel-transported frame so it never twists) with a
-	-- rounded fingertip. side = direction the bar is wide in (the finger stacking direction).
-	local function limb(points: { Vector3 }, radius: number, side: Vector3?)
+
+	-- Tapered anatomical finger/thumb builder with smooth phalanx contour and rounded fingertip
+	local function limbTapered(points: { Vector3 }, baseRadius: number, side: Vector3?, profileFn: ((number) -> number)?)
 		local slices: { { Vector3 } } = {}
 		local prevUp = side or Vector3.yAxis
 		local function ringAtPt(pt: Vector3, tangent: Vector3, r: number): { Vector3 }
@@ -556,114 +567,119 @@ local function buildGlove(parent: Instance, origin: CFrame, palmSide: number, na
 			for k = 0, 15 do
 				local a = (k / 16) * math.pi * 2
 				local c, sn = math.cos(a), math.sin(a)
-				local e = 2 / 3.2 -- superellipse exponent: rounded square
+				local e = 2 / 2.6 -- soft oval-squircle anatomical finger cross-section
 				table.insert(ring, pt + (right * (math.sign(c) * math.abs(c) ^ e) + up * (math.sign(sn) * math.abs(sn) ^ e)) * r)
 			end
 			return ring
 		end
+		local nPts = #points
+		local endR = baseRadius
 		for i, pt in points do
-			local t = if i == 1 then points[2] - pt elseif i == #points then pt - points[i - 1] else points[i + 1] - points[i - 1]
-			table.insert(slices, ringAtPt(pt, t.Unit, radius))
+			local t = if i == 1 then points[2] - pt elseif i == nPts then pt - points[i - 1] else points[i + 1] - points[i - 1]
+			local frac = if nPts > 1 then (i - 1) / (nPts - 1) else 0
+			local r = baseRadius * (if profileFn then profileFn(frac) else 1)
+			endR = r
+			table.insert(slices, ringAtPt(pt, t.Unit, r))
 		end
-		local last, tan = points[#points], (points[#points] - points[#points - 1]).Unit
-		for _, deg in { 25, 48, 66, 80 } do -- rounded tip
-			table.insert(slices, ringAtPt(last + tan * radius * math.sin(math.rad(deg)), tan, radius * math.cos(math.rad(deg))))
+		local last, tan = points[nPts], (points[nPts] - points[nPts - 1]).Unit
+		for _, deg in { 24, 48, 68, 82 } do
+			table.insert(slices, ringAtPt(last + tan * endR * math.sin(math.rad(deg)), tan, endR * math.cos(math.rad(deg))))
 		end
 		body:LoftRings(slices, true, true)
 	end
-	-- design point -> body frame, bent about the pivot by alpha * s (s = 0 at the palm, 1 around the rod)
+
+	local function fingerProfile(t: number): number
+		-- Slightly fuller at knuckle base, subtle PIP joint contour around t=0.52, tapered rounded fingertip
+		local joint = 0.04 * math.exp(-((t - 0.52) / 0.14) ^ 2)
+		return (1.06 - 0.24 * t) + joint
+	end
+
 	local function claw(p: Vector3, s: number): Vector3
 		local rel = P({ p })[1] - pivot
 		local a = alpha * s
 		local c, sn = math.cos(a), math.sin(a)
 		return pivot + Vector3.new(rel.X, rel.Y * c - rel.Z * sn, rel.Y * sn + rel.Z * c)
 	end
+
 	local TUBE = (sx + sz) / 2
-	local BAR = 0.07 * TUBE -- finger bar half-width (absolute)
-	-- loop radius in design units per axis, so the loop is ROUND in the body frame: bar inner face = rod radius + 1.2 cm (hugs the rod)
-	local RLX, RLY = if rod then (ROD_R + 0.012 + BAR) / sx else 0.17, if rod then (ROD_R + 0.012 + BAR) / sy else 0.17
-	-- Finger positions along the stacking axis: 4 bars side by side, touching (pitch ~= bar width).
-	local zList = if rod then { -0.286, -0.134, 0.018, 0.17 } else { -0.225, -0.075, 0.075, 0.225 }
+	local BAR = (if rod then 0.062 else 0.058) * TUBE
+	local RLX = if rod then (ROD_R + 0.013 + BAR) / sx else 0.155
+	local RLY = if rod then (ROD_R + 0.013 + BAR) / sy else 0.155
+	-- Natural proportional finger spacing, thickness, and knuckle arch (Index, Middle, Ring, Pinky)
+	local zList = if rod then { -0.265, -0.120, 0.025, 0.160 } else { -0.206, -0.069, 0.068, 0.198 }
+	local fingerRMul = { 0.96, 1.03, 0.95, 0.80 }
+	local fingerLenMul = { 0.96, 1.05, 0.97, 0.80 }
+	local knuckleArchY = { -0.40, -0.43, -0.41, -0.37 }
 	local fingerGuardAnchors: { { Pos: Vector3, Dir: Vector3, Out: Vector3 } } = {}
+
 	for i, zc in zList do
+		local rMul = fingerRMul[i]
+		local lMul = fingerLenMul[i]
+		local ky = knuckleArchY[i]
 		if rod then
-			local zs = zc * 0.75 -- where the finger leaves the back slab (inside the slab's width)
-			local pts = { claw(Vector3.new(palmSide * (uC - RLX), -0.30, zs), 0), claw(Vector3.new(palmSide * (uC - RLX), yC + 0.02, zs), 0) }
+			local zs = zc * 0.78
+			local pts = {
+				claw(Vector3.new(palmSide * (uC - RLX), ky + 0.10, zs), 0),
+				claw(Vector3.new(palmSide * (uC - RLX), yC + 0.03, zs), 0),
+			}
 			for k = 0, 9 do
-				local ang = math.rad(180 + 22 * k)
+				local ang = math.rad(180 + 21.5 * k)
 				table.insert(pts, claw(Vector3.new(palmSide * (uC + RLX * math.cos(ang)), yC + RLY * math.sin(ang), zc), smooth01((k + 1) / 4)))
 			end
-			limb(pts, (if i == 4 then 0.93 else 1) * BAR, Vector3.new(0, -math.sin(alpha), math.cos(alpha)))
-			-- Record outer-back anchor of finger (strictly away from rod cylinder, 0 vertices inside rod)
-			local pA, pB = pts[4], pts[6]
-			table.insert(fingerGuardAnchors, { Pos = pA:Lerp(pB, 0.5), Dir = (pB - pA).Unit, Out = Vector3.new(-palmSide, -0.25, 0).Unit })
+			limbTapered(pts, rMul * BAR, Vector3.new(0, -math.sin(alpha), math.cos(alpha)), fingerProfile)
+			local pA, pB = pts[3], pts[5]
+			table.insert(fingerGuardAnchors, { Pos = pA:Lerp(pB, 0.5), Dir = (pB - pA).Unit, Out = Vector3.new(-palmSide, -0.20, 0).Unit })
 		else
-			-- Open claw: fingers grow cleanly out of the full palm block with a natural relaxed curl inside the SALAH footprint.
+			-- Proportional open hand: natural arched knuckle origin + graceful anatomical finger curl
 			local pts = P({
-				Vector3.new(palmSide * -0.18, -0.36, zc),
-				Vector3.new(palmSide * -0.17, -0.49, zc),
-				Vector3.new(palmSide * -0.14, -0.60, zc),
-				Vector3.new(palmSide * -0.06, -0.70, zc),
-				Vector3.new(palmSide * 0.06, -0.75, zc),
-				Vector3.new(palmSide * 0.18, -0.72, zc),
-				Vector3.new(palmSide * 0.23, -0.63, zc),
+				Vector3.new(palmSide * -0.15, ky + 0.08, zc),
+				Vector3.new(palmSide * -0.15, ky - 0.08 * lMul, zc),
+				Vector3.new(palmSide * -0.12, ky - 0.19 * lMul, zc),
+				Vector3.new(palmSide * -0.04, ky - 0.28 * lMul, zc),
+				Vector3.new(palmSide * 0.08, ky - 0.32 * lMul, zc),
+				Vector3.new(palmSide * 0.19, ky - 0.29 * lMul, zc),
+				Vector3.new(palmSide * 0.23, ky - 0.20 * lMul, zc),
 			})
-			limb(pts, (if i == 4 then 0.93 else 1) * BAR, Vector3.zAxis)
+			limbTapered(pts, rMul * BAR, Vector3.zAxis, fingerProfile)
 			local pA, pB = pts[2], pts[4]
 			table.insert(fingerGuardAnchors, { Pos = pA:Lerp(pB, 0.5), Dir = (pB - pA).Unit, Out = Vector3.new(-palmSide, -0.15, 0).Unit })
 		end
 	end
 
-	-- Raised/thickened 3D stitched chevron seams on the back of the hand (merged into body, 0 extra EditableMesh cost)
-	if style and (style.Detail == "LavenderQuilt" or style.Detail == "BrownLeather") then
-		local seamX = -palmSide * (px * sx + 0.004)
-		local rSeam = 0.018 * TUBE
-		-- Arched upper knuckle seam rib
-		limb({
-			Vector3.new(seamX, (-0.36 + GLOVE_DEFAULT_HS.Y) * sy, -0.30 * sz),
-			Vector3.new(seamX - palmSide * 0.012, (-0.31 + GLOVE_DEFAULT_HS.Y) * sy, -0.12 * sz),
-			Vector3.new(seamX - palmSide * 0.014, (-0.30 + GLOVE_DEFAULT_HS.Y) * sy, 0.08 * sz),
-			Vector3.new(seamX, (-0.35 + GLOVE_DEFAULT_HS.Y) * sy, 0.28 * sz),
-		}, rSeam)
-		-- Raised lower V/chevron piping seam
-		limb({
-			Vector3.new(seamX, (-0.24 + GLOVE_DEFAULT_HS.Y) * sy, -0.26 * sz),
-			Vector3.new(seamX - palmSide * 0.010, (-0.17 + GLOVE_DEFAULT_HS.Y) * sy, 0),
-			Vector3.new(seamX, (-0.24 + GLOVE_DEFAULT_HS.Y) * sy, 0.26 * sz),
-		}, rSeam * 0.9)
+	-- Anatomical tapered thumb
+	local function thumbProfile(t: number): number
+		return 1.12 - 0.28 * t
 	end
-
-	-- Thumb: out from the upper palm on the index side, over the rod (or relaxed inward without a rod), tip curling down.
 	if rod then
-		-- thumb lies ON TOP of the rod (the open side of the finger loops, closing the C), pressing it: path measured from the rod axis
 		local d = (rod.Dir :: Vector3).Unit
-		local nUp = (Vector3.yAxis - d * d.Y).Unit -- "up" perpendicular to the rod, toward the wrist
-		local ex = Vector3.new(palmSide, 0, 0) -- toward the palm side
-		local base = (rod.Origin :: Vector3) + d * 0.30 -- along the rod, over the index-side finger
-		local tr = 0.125 * TUBE
-		local h = ROD_R + tr + 0.012 -- height of the thumb axis above the rod axis
+		local nUp = (Vector3.yAxis - d * d.Y).Unit
+		local ex = Vector3.new(palmSide, 0, 0)
+		local base = (rod.Origin :: Vector3) + d * 0.29
+		local tr = 0.112 * TUBE
+		local h = ROD_R + tr + 0.014
 		local function tp(u: number, hh: number): Vector3
 			return base + ex * u + nUp * hh
 		end
-		limb({ tp(-0.24, h + 0.03), tp(-0.08, h), tp(0.08, h), tp(0.20, h - 0.02), tp(0.28, h - 0.08), tp(0.31, h - 0.15) }, tr)
+		limbTapered({ tp(-0.22, h + 0.03), tp(-0.07, h), tp(0.08, h), tp(0.20, h - 0.025), tp(0.27, h - 0.085), tp(0.29, h - 0.14) }, tr, nil, thumbProfile)
 	else
-		-- Rooted inside the palm block below the cuff so it never floats or clips the forearm.
-		limb(
+		limbTapered(
 			P({
-				Vector3.new(palmSide * 0.04, -0.26, -0.24),
-				Vector3.new(palmSide * 0.20, -0.31, -0.28),
-				Vector3.new(palmSide * 0.30, -0.40, -0.28),
-				Vector3.new(palmSide * 0.33, -0.50, -0.25),
-				Vector3.new(palmSide * 0.29, -0.58, -0.20),
+				Vector3.new(palmSide * 0.02, -0.22, -0.22),
+				Vector3.new(palmSide * 0.17, -0.28, -0.27),
+				Vector3.new(palmSide * 0.27, -0.37, -0.27),
+				Vector3.new(palmSide * 0.31, -0.47, -0.24),
+				Vector3.new(palmSide * 0.27, -0.55, -0.19),
 			}),
-			0.10 * TUBE
+			0.094 * TUBE,
+			nil,
+			thumbProfile
 		)
 	end
+
 	local bodyPart = body:Build(model, origin)
 	if style and style.Tile then
 		PatternTexture.Apply(bodyPart, style.Tile)
 	end
-	-- envelope of the finished body in its own frame (hand OBB frame), for verification against the hand box
 	do
 		local mn, mx = Vector3.one * math.huge, Vector3.one * -math.huge
 		for _, v in body.Editable:GetVertices() do
@@ -673,132 +689,175 @@ local function buildGlove(parent: Instance, origin: CFrame, palmSide: number, na
 		model:SetAttribute("EnvMin", mn)
 		model:SetAttribute("EnvMax", mx)
 	end
+	table.insert(alive, body)
 
-	-- 0-EM wrist cuff band sized tightly to the forearm OBB (saves 2 EditableMeshes per glove pair so all 5 outfit slots fit simultaneously!)
-	local cuffRx = if armHalf then math.max(0.42 * sx, armHalf.X * 1.05) else 0.44 * sx
-	local cuffRz = if armHalf then math.max(0.43 * sz, armHalf.Z * 1.05) else 0.45 * sz
+	-- Shared 0-EM primitive helpers (true-oval SpecialMesh.Cylinder + smooth Sphere + thin tailored seams)
+	local detailKey = style and style.Detail or nil
+	local stitchColor = if detailKey == "BrownLeather"
+		then Color3.fromHex("#d4b483")
+		elseif detailKey == "BlueCamo" then Color3.fromHex("#88b0c8")
+		elseif detailKey == "TanKnit" then Color3.fromHex("#5c4a32")
+		elseif detailKey == "PinkPolka" then Color3.fromHex("#fff0e8")
+		elseif detailKey == "CoralMermaid" then Color3.fromHex("#ffe6d6")
+		elseif detailKey == "LavenderQuilt" then Color3.fromHex("#e8d4f4")
+		elseif style and style.Tile == PinkRosetteTile then Color3.fromHex("#e8c88c")
+		else Color3.fromHex("#9ec4dc")
+
+	local cuffColor = (style and style.CuffColor) or Color3.fromHex("#1a2733")
+	local backFace = if palmSide == -1 then Enum.NormalId.Right else Enum.NormalId.Left
+
+	local function makePart(partName: string, size: Vector3, localCF: CFrame, color: Color3, mat: Enum.Material?, meshType: Enum.MeshType?): Part
+		local p = Instance.new("Part")
+		p.Name = partName
+		p.Size = size
+		p.Color = color
+		p.Material = mat or Enum.Material.SmoothPlastic
+		p.Reflectance = 0
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CFrame = origin * localCF
+		if meshType then
+			local sm = Instance.new("SpecialMesh")
+			sm.MeshType = meshType
+			sm.Parent = p
+		end
+		p.Parent = model
+		return p
+	end
+
+	local function badgePart(partName: string, size: Vector3, localCF: CFrame, badgeKind: string)
+		local p = makePart(partName, size, localCF, Color3.new(1, 1, 1), Enum.Material.SmoothPlastic, nil)
+		p.Transparency = 1
+		PatternTexture.ApplyBadge(p, backFace, badgeKind)
+	end
+
+	-- 1. SKIN-TIGHT TRUE-OVAL WRIST CUFF (0-EM SpecialMesh.Cylinder rotated 90 deg Z so cylinder axis = Y forearm axis!)
+	-- Sized tight to the tapered lower wrist so it never flares like a saucer/clown cuff.
+	local cuffRx = if armHalf then armHalf.X * 0.97 else 0.36 * sx
+	local cuffRz = if armHalf then armHalf.Z * 0.95 else 0.37 * sz
 	local cuffH = (sx + sz) / 2
-	local cuffPart = Instance.new("Part")
-	cuffPart.Name = name .. "Cuff"
-	cuffPart.Size = Vector3.new(cuffRx * 2, 0.32 * cuffH, cuffRz * 2)
-	cuffPart.Color = (style and style.CuffColor) or Color3.fromHex("#141d26")
-	cuffPart.Material = Enum.Material.SmoothPlastic
-	cuffPart.Reflectance = 0
-	cuffPart.Anchored = true
-	cuffPart.CanCollide = false
-	cuffPart.CanQuery = false
-	cuffPart.CanTouch = false
-	cuffPart.CFrame = origin * CFrame.new(0, 0.02 * cuffH, 0)
-	cuffPart.Parent = model
-	table.insert(alive, body) -- keep builder referenced: EditableMesh is lost when the builder is GC'd
+	local cylRot = CFrame.Angles(0, 0, math.rad(90))
+	makePart(name .. "Cuff", Vector3.new(0.18 * cuffH, cuffRx * 2, cuffRz * 2), CFrame.new(0, 0.03 * cuffH, 0) * cylRot, cuffColor, Enum.Material.SmoothPlastic, Enum.MeshType.Cylinder)
+	-- Razor-flush top & bottom cuff piping rings (aligned along Y forearm axis)
+	makePart(name .. "CuffTrimTop", Vector3.new(0.018 * cuffH, cuffRx * 2.02, cuffRz * 2.02), CFrame.new(0, 0.115 * cuffH, 0) * cylRot, stitchColor, Enum.Material.SmoothPlastic, Enum.MeshType.Cylinder)
+	makePart(name .. "CuffTrimBot", Vector3.new(0.016 * cuffH, cuffRx * 2.02, cuffRz * 2.02), CFrame.new(0, -0.055 * cuffH, 0) * cylRot, stitchColor, Enum.Material.SmoothPlastic, Enum.MeshType.Cylinder)
 
-	-- Look-only accents: 3D molded finger/knuckle guards, raised piping, scalloped lace, and embroidered pixel-art badges (0 EditableMesh cost).
-	if style and style.Detail then
-		local backFace = if palmSide == -1 then Enum.NormalId.Right else Enum.NormalId.Left
-		local function accentPart(partName: string, size: Vector3, localCF: CFrame, color: Color3, mat: Enum.Material?, rounded: boolean?): Part
-			local p = Instance.new("Part")
-			p.Name = partName
-			p.Size = size
-			p.Color = color
-			p.Material = mat or Enum.Material.SmoothPlastic
-			p.Reflectance = 0
-			p.Anchored = true
-			p.CanCollide = false
-			p.CanQuery = false
-			p.CanTouch = false
-			p.CFrame = origin * localCF
-			if rounded then
-				local sm = Instance.new("SpecialMesh")
-				sm.MeshType = Enum.MeshType.Sphere
-				sm.Parent = p
-			end
-			p.Parent = model
-			return p
-		end
-		local function badgePart(partName: string, size: Vector3, localCF: CFrame, badgeKind: string)
-			local p = accentPart(partName, size, localCF, Color3.new(1, 1, 1), Enum.Material.SmoothPlastic, false)
-			p.Transparency = 1
-			PatternTexture.ApplyBadge(p, backFace, badgeKind)
-		end
-		local function addFingerGuards(color: Color3, mat: Enum.Material?)
-			for idx, a in ipairs(fingerGuardAnchors) do
-				local right = a.Dir:Cross(a.Out)
-				if right.Magnitude < 1e-3 then
-					right = Vector3.zAxis
-				else
-					right = right.Unit
-				end
-				local up = a.Out:Cross(right).Unit
-				local cf = CFrame.fromMatrix(a.Pos + a.Out * (BAR * 0.42), a.Out, up, right)
-				accentPart(name .. "FingerGuard" .. idx, Vector3.new(BAR * 1.1, BAR * 2.0, BAR * 1.65), cf, color, mat or Enum.Material.SmoothPlastic, true)
-			end
-		end
-		local function addKnuckleGuard(color: Color3, padColor: Color3)
-			local backX = -palmSide * (px * sx + 0.008)
-			-- 4 contoured molded knuckle shields arched across Z (SmoothPlastic so SpecialMesh keeps true Part.Color, never black!)
-			local knuckZs = { -0.22, -0.075, 0.075, 0.22 }
-			local knuckYs = { -0.35, -0.33, -0.33, -0.36 }
-			for idx = 1, 4 do
-				local ky = (knuckYs[idx] + GLOVE_DEFAULT_HS.Y) * sy
-				local kz = knuckZs[idx] * sz
-				accentPart(
-					name .. "KnuckleDome" .. idx,
-					Vector3.new(0.055, 0.115 * sy, 0.145 * sz),
-					CFrame.new(backX - palmSide * 0.006, ky, kz),
-					color,
-					Enum.Material.SmoothPlastic,
-					true
-				)
-			end
-			-- Sleek contoured back-of-hand cushion pad
-			accentPart(
-				name .. "BackPad",
-				Vector3.new(0.045, 0.16 * sy, pz * sz * 1.3),
-				CFrame.new(backX - palmSide * 0.002, (-0.18 + GLOVE_DEFAULT_HS.Y) * sy, 0),
-				padColor,
-				Enum.Material.SmoothPlastic,
-				true
-			)
-		end
+	-- Curved Velcro wrist strap + metal clasp hugging the outer back of the slim oval cuff
+	local cuffBackX = -palmSide * (cuffRx + 0.003)
+	local strapColor = if detailKey == "PinkPolka"
+		then Color3.fromHex("#82b0a0")
+		elseif detailKey == "TanKnit" then Color3.fromHex("#705c40")
+		elseif detailKey == "BrownLeather" then Color3.fromHex("#3a2212")
+		elseif detailKey == "CoralMermaid" then Color3.fromHex("#c87262")
+		elseif detailKey == "LavenderQuilt" then Color3.fromHex("#8f74a0")
+		else Color3.fromHex("#25303a")
+	makePart(name .. "CuffStrap", Vector3.new(0.018, 0.075 * cuffH, cuffRz * 1.02), CFrame.new(cuffBackX, 0.03 * cuffH, 0), strapColor, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere)
+	makePart(name .. "CuffClasp", Vector3.new(0.016, 0.062 * cuffH, 0.040 * sz), CFrame.new(cuffBackX - palmSide * 0.005, 0.03 * cuffH, -cuffRz * 0.36), Color3.fromHex("#c9a968"), Enum.Material.Metal, nil)
 
-		local backX = -palmSide * (px * sx + 0.010)
-		local cuffBackX = -palmSide * (cuffRx + 0.008)
-		if style.Detail == "BlueCamo" then
-			addFingerGuards(Color3.fromHex("#25333f"), Enum.Material.SmoothPlastic)
-			accentPart(name .. "CuffStrap", Vector3.new(0.026, 0.16 * cuffH, cuffRz * 1.15), CFrame.new(cuffBackX, 0.03 * cuffH, 0), Color3.fromHex("#2b333a"))
-			badgePart(name .. "CuffFishBadge", Vector3.new(0.01, 0.15 * cuffH, 0.26 * sz), CFrame.new(cuffBackX - palmSide * 0.016, 0.03 * cuffH, 0), "Fish")
-		elseif style.Detail == "TanKnit" then
-			local midY = (-0.28 + GLOVE_DEFAULT_HS.Y) * sy
-			badgePart(name .. "CompassBadge", Vector3.new(0.01, 0.34 * sy, 0.34 * sz), CFrame.new(backX - palmSide * 0.006, midY, 0), "Compass")
-			accentPart(name .. "CuffStrap", Vector3.new(0.024, 0.13 * cuffH, cuffRz * 0.90), CFrame.new(cuffBackX, 0.03 * cuffH, -0.04 * sz), Color3.fromHex("#7d7054"))
-		elseif style.Detail == "BrownLeather" then
-			addFingerGuards(Color3.fromHex("#4a2c17"), Enum.Material.SmoothPlastic)
-			addKnuckleGuard(Color3.fromHex("#462915"), Color3.fromHex("#5c361c"))
-			badgePart(name .. "CuffOliveBadge", Vector3.new(0.01, 0.16 * cuffH, 0.34 * sz), CFrame.new(cuffBackX - palmSide * 0.008, 0.03 * cuffH, 0), "OliveLabel")
-		elseif style.Detail == "PinkPolka" then
-			local midY = (-0.28 + GLOVE_DEFAULT_HS.Y) * sy
-			badgePart(name .. "OctopusBadge", Vector3.new(0.01, 0.34 * sy, 0.34 * sz), CFrame.new(backX - palmSide * 0.006, midY, 0), "Octopus")
-			accentPart(name .. "CuffStrap", Vector3.new(0.024, 0.14 * cuffH, cuffRz * 1.05), CFrame.new(cuffBackX, 0.03 * cuffH, 0), Color3.fromHex("#8eb8a8"))
-			accentPart(name .. "CuffHook", Vector3.new(0.022, 0.11 * cuffH, 0.07 * sz), CFrame.new(cuffBackX - palmSide * 0.012, 0.03 * cuffH, 0), Color3.fromHex("#c2a264"), Enum.Material.Metal)
-		elseif style.Detail == "CoralMermaid" then
-			local midY = (-0.28 + GLOVE_DEFAULT_HS.Y) * sy
-			badgePart(name .. "MermaidBadge", Vector3.new(0.01, 0.36 * sy, 0.34 * sz), CFrame.new(backX - palmSide * 0.006, midY, 0), "Mermaid")
-			-- 3D scalloped cream lace beads along the bottom outer edge of the cuff
-			for k = -3, 3 do
-				accentPart(
-					name .. "CuffLace" .. (k + 4),
-					Vector3.new(0.055, 0.065 * cuffH, 0.11 * sz),
-					CFrame.new(cuffBackX, -0.11 * cuffH, (k / 3.4) * cuffRz * 0.85),
-					Color3.fromHex("#f5e3d8"),
-					Enum.Material.SmoothPlastic,
-					true
-				)
-			end
-		elseif style.Detail == "LavenderQuilt" then
-			addFingerGuards(Color3.fromHex("#a68bb5"), Enum.Material.SmoothPlastic)
-			addKnuckleGuard(Color3.fromHex("#a488b3"), Color3.fromHex("#b69cc4"))
-			badgePart(name .. "CuffGoldBadge", Vector3.new(0.01, 0.16 * cuffH, 0.36 * sz), CFrame.new(cuffBackX - palmSide * 0.008, 0.03 * cuffH, 0), "GoldPlate")
+	-- 2. EXACT-SURFACE TAILORED BACK-OF-HAND STITCHING & CONTOUR SEAMS (0-EM, flush +0.002 on slimmed palm loft!)
+	local function dorsalSurfaceX(yDesign: number, zDesign: number): number
+		local archW = if yDesign <= -0.28 then 0.96 elseif yDesign <= -0.19 then 0.90 elseif yDesign <= -0.13 then 0.83 else 0.78
+		local crown = if yDesign <= -0.25 then 0.010 elseif yDesign <= -0.13 then 0.006 else 0.003
+		local hx = px * archW
+		local hz = pz * archW
+		local rx = hx * 0.46
+		local ix = math.max(0.005, hx - rx)
+		local zFrac = math.clamp(math.abs(zDesign) / math.max(hz, 0.01), 0, 0.96)
+		local ct = math.sqrt(math.max(0.04, 1 - zFrac * zFrac))
+		local rawX = math.min(ct * 1.45, 1) * ix + ct * rx
+		local backXDesign = rawX + crown * math.max(0, 1 - zFrac * zFrac)
+		local baseF = if rod then (px - 0.03) / (2 * px) else 0.90
+		local wristBlend = math.clamp((yDesign + 0.24) / 0.20, 0, 1)
+		local f = baseF + (1.0 - baseF) * wristBlend
+		local uBack = -backXDesign * sx
+		local mappedU = -px * sx + (uBack + px * sx) * f
+		return palmSide * mappedU - palmSide * 0.002
+	end
+
+	-- 3 classic tailored dorsal pintuck / tendon stitch lines (multi-segment so they hug the slim back with 0 gap!)
+	for idx, zPair in { { -0.15, -0.09 }, { 0.0, 0.0 }, { 0.15, 0.09 } } do
+		local ySteps = { -0.15, -0.22, -0.30, -0.37 }
+		for s = 1, #ySteps - 1 do
+			local fA, fB = (s - 1) / (#ySteps - 1), s / (#ySteps - 1)
+			local yA, yB = ySteps[s], ySteps[s + 1]
+			local zA = zPair[2] + (zPair[1] - zPair[2]) * fA
+			local zB = zPair[2] + (zPair[1] - zPair[2]) * fB
+			local pA = Vector3.new(dorsalSurfaceX(yA, zA), (yA + GLOVE_DEFAULT_HS.Y) * sy, zA * sz)
+			local pB = Vector3.new(dorsalSurfaceX(yB, zB), (yB + GLOVE_DEFAULT_HS.Y) * sy, zB * sz)
+			makePart(name .. "DorsalStitch" .. idx .. "_" .. s, Vector3.new(0.006, 0.006, (pB - pA).Magnitude + 0.004), CFrame.lookAt(pA:Lerp(pB, 0.5), pB), stitchColor, Enum.Material.SmoothPlastic, nil)
 		end
+	end
+
+	-- Arched knuckle crease stitch following the exact curved 4-finger knuckle line
+	local knuckPts = {
+		Vector3.new(dorsalSurfaceX(-0.38, -0.19), (-0.38 + GLOVE_DEFAULT_HS.Y) * sy, -0.19 * sz),
+		Vector3.new(dorsalSurfaceX(-0.41, -0.06), (-0.41 + GLOVE_DEFAULT_HS.Y) * sy, -0.06 * sz),
+		Vector3.new(dorsalSurfaceX(-0.40, 0.07), (-0.40 + GLOVE_DEFAULT_HS.Y) * sy, 0.07 * sz),
+		Vector3.new(dorsalSurfaceX(-0.36, 0.18), (-0.36 + GLOVE_DEFAULT_HS.Y) * sy, 0.18 * sz),
+	}
+	for i = 1, #knuckPts - 1 do
+		local a, b = knuckPts[i], knuckPts[i + 1]
+		makePart(name .. "KnuckleStitch" .. i, Vector3.new(0.008, 0.008, (b - a).Magnitude + 0.005), CFrame.lookAt(a:Lerp(b, 0.5), b), stitchColor, Enum.Material.SmoothPlastic, nil)
+	end
+
+	-- Subtle ergonomic palm grip reinforcement pad (open hand only, so rod channel stays 100% clear)
+	if not rod then
+		local palmX = palmSide * (px * sx * 0.86 + 0.002)
+		makePart(name .. "PalmGripPad", Vector3.new(0.014, 0.20 * sy, pz * sz * 1.10), CFrame.new(palmX, (-0.31 + GLOVE_DEFAULT_HS.Y) * sy, 0), strapColor, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere)
+	end
+
+	-- 3. STYLE-SPECIFIC REFINED DETAILS (Sleek flush contoured knuckle bridge + crisp embroidered badges; NO blobby dots!)
+	local function addSleekKnuckleBridge(bridgeColor: Color3)
+		for i = 1, #knuckPts - 1 do
+			local a, b = knuckPts[i], knuckPts[i + 1]
+			local shift = Vector3.new(-palmSide * 0.004, 0.026 * sy, 0)
+			local pA, pB = a + shift, b + shift
+			makePart(name .. "KnuckleBridge" .. i, Vector3.new(0.022, 0.036 * sy, (pB - pA).Magnitude * 1.06), CFrame.lookAt(pA:Lerp(pB, 0.5), pB), bridgeColor, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere)
+		end
+	end
+
+	local function addSlimFingerGuards(guardColor: Color3)
+		for idx, a in ipairs(fingerGuardAnchors) do
+			local right = a.Dir:Cross(a.Out)
+			if right.Magnitude < 1e-3 then
+				right = Vector3.zAxis
+			else
+				right = right.Unit
+			end
+			local up = a.Out:Cross(right).Unit
+			local cf = CFrame.fromMatrix(a.Pos + a.Out * (BAR * 0.34), a.Out, up, right)
+			makePart(name .. "FingerGuard" .. idx, Vector3.new(BAR * 0.55, BAR * 1.45, BAR * 1.08), cf, guardColor, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere)
+		end
+	end
+
+	local backX = dorsalSurfaceX(-0.26, 0)
+	if detailKey == "BlueCamo" then
+		addSleekKnuckleBridge(Color3.fromHex("#1f2d38"))
+		addSlimFingerGuards(Color3.fromHex("#25333f"))
+		badgePart(name .. "CuffFishBadge", Vector3.new(0.01, 0.085 * cuffH, 0.19 * sz), CFrame.new(cuffBackX - palmSide * 0.013, 0.03 * cuffH, 0.02 * sz), "Fish")
+	elseif detailKey == "TanKnit" then
+		badgePart(name .. "CompassBadge", Vector3.new(0.01, 0.23 * sy, 0.23 * sz), CFrame.new(backX - palmSide * 0.006, (-0.26 + GLOVE_DEFAULT_HS.Y) * sy, 0), "Compass")
+	elseif detailKey == "BrownLeather" then
+		addSleekKnuckleBridge(Color3.fromHex("#3c2210"))
+		addSlimFingerGuards(Color3.fromHex("#4a2c17"))
+		badgePart(name .. "CuffOliveBadge", Vector3.new(0.01, 0.085 * cuffH, 0.22 * sz), CFrame.new(cuffBackX - palmSide * 0.013, 0.03 * cuffH, 0.02 * sz), "OliveLabel")
+	elseif detailKey == "PinkPolka" then
+		badgePart(name .. "OctopusBadge", Vector3.new(0.01, 0.23 * sy, 0.23 * sz), CFrame.new(backX - palmSide * 0.006, (-0.26 + GLOVE_DEFAULT_HS.Y) * sy, 0), "Octopus")
+	elseif detailKey == "CoralMermaid" then
+		badgePart(name .. "MermaidBadge", Vector3.new(0.01, 0.24 * sy, 0.23 * sz), CFrame.new(backX - palmSide * 0.006, (-0.26 + GLOVE_DEFAULT_HS.Y) * sy, 0), "Mermaid")
+		-- Delicate cream scalloped lace hugging the slim oval cuff bottom edge
+		for k = -4, 4 do
+			local ang = (k / 4.5) * (math.pi * 0.45)
+			local lx = -palmSide * math.cos(ang) * (cuffRx + 0.006)
+			local lz = math.sin(ang) * (cuffRz + 0.006)
+			makePart(name .. "CuffLace" .. (k + 5), Vector3.new(0.024, 0.034 * cuffH, 0.050 * sz), CFrame.new(lx, -0.058 * cuffH, lz), Color3.fromHex("#f5e3d8"), Enum.Material.SmoothPlastic, Enum.MeshType.Sphere)
+		end
+	elseif detailKey == "LavenderQuilt" then
+		addSleekKnuckleBridge(Color3.fromHex("#9b7eaa"))
+		addSlimFingerGuards(Color3.fromHex("#a68bb5"))
+		badgePart(name .. "CuffGoldBadge", Vector3.new(0.01, 0.085 * cuffH, 0.22 * sz), CFrame.new(cuffBackX - palmSide * 0.013, 0.03 * cuffH, 0.02 * sz), "GoldPlate")
 	end
 
 	model.Parent = parent
@@ -1251,81 +1310,77 @@ local function buildJacketTorso(parent: Instance, origin: CFrame, name: string, 
 	local hs = torsoHalf or TORSO_DEFAULT_HS
 	local isFemale = style.Gender == "Female"
 	local shape = style.Shape
-	local corner = if isFemale then 0.42 else 0.34
-	local segs = 32
+	-- SVGS convex rule: high superellipse cornerFrac (0.46-0.48) removes boxy 45-deg corners on torso!
+	local corner = if isFemale then 0.48 else 0.46
+	local segs = 36
 
 	local body = SmoothMeshBuilder.new(name .. "Body", Color3.new(1, 1, 1), Enum.Material.Fabric)
 	body.UVTile = style.TileStuds or 0.75
 
-	-- All rings strictly monotonic in Y. Chest clearance >= 1.07*hs.X, 1.13*hs.Z so 0 torso skin pokes through.
-	local frontZ = 1.14 * hs.Z
+	-- All rings strictly monotonic in Y. Barrel-convex profile (+4-6% mid-chest) with 0 skin poke-through.
+	local frontZ = 1.18 * hs.Z
 	local hemY = -1.16 * hs.Y
 
 	if shape == "Vest" then
 		hemY = (if isFemale then -1.04 else -1.16) * hs.Y
-		local waistX = if isFemale then 1.02 else 1.09
-		local waistZ = if isFemale then 1.12 else 1.15
-		local hipX = if isFemale then 1.09 else 1.09
+		local waistX = if isFemale then 1.05 else 1.10
+		local waistZ = if isFemale then 1.15 else 1.18
+		local hipX = if isFemale then 1.11 else 1.11
 		body:LoftRings({
-			rrectRing(hemY, hipX * hs.X, 1.14 * hs.Z, corner, segs),
-			rrectRing(hemY + 0.08 * hs.Y, (hipX + 0.01) * hs.X, 1.16 * hs.Z, corner, segs),
-			rrectRing(-0.20 * hs.Y, waistX * hs.X, waistZ * hs.Z, corner, segs),
-			rrectRing(0.45 * hs.Y, 1.08 * hs.X, 1.16 * hs.Z, corner, segs),
-			rrectRing(0.98 * hs.Y, 1.06 * hs.X, 1.13 * hs.Z, corner, segs),
-			rrectRing(1.05 * hs.Y, 0.96 * hs.X, 1.02 * hs.Z, 0.34, segs),
-		}, true, true, { [2] = true, [5] = true })
-		frontZ = 1.16 * hs.Z
+			rrectRing(hemY, hipX * hs.X, 1.16 * hs.Z, corner, segs),
+			rrectRing(hemY + 0.10 * hs.Y, (hipX + 0.02) * hs.X, 1.19 * hs.Z, corner, segs),
+			rrectRing(-0.18 * hs.Y, waistX * hs.X, waistZ * hs.Z, corner, segs),
+			rrectRing(0.42 * hs.Y, 1.12 * hs.X, 1.21 * hs.Z, corner, segs),
+			rrectRing(0.96 * hs.Y, 1.08 * hs.X, 1.15 * hs.Z, corner, segs),
+			rrectRing(1.06 * hs.Y, 0.96 * hs.X, 1.02 * hs.Z, 0.48, segs),
+		}, true, true)
+		frontZ = 1.21 * hs.Z
 	elseif shape == "Rain" then
 		hemY = -1.42 * hs.Y
-		local flareX = if isFemale then 1.18 else 1.11
-		local flareZ = if isFemale then 1.24 else 1.17
-		local waistX = if isFemale then 1.03 else 1.10
+		local flareX = if isFemale then 1.20 else 1.13
+		local flareZ = if isFemale then 1.25 else 1.20
+		local waistX = if isFemale then 1.06 else 1.11
 		body:LoftRings({
 			rrectRing(hemY, flareX * hs.X, flareZ * hs.Z, corner, segs),
-			rrectRing(-1.10 * hs.Y, (flareX - 0.03) * hs.X, (flareZ - 0.03) * hs.Z, corner, segs),
-			rrectRing(-0.25 * hs.Y, waistX * hs.X, 1.16 * hs.Z, corner, segs),
-			rrectRing(0.48 * hs.Y, 1.09 * hs.X, 1.18 * hs.Z, corner, segs),
-			rrectRing(1.00 * hs.Y, 1.04 * hs.X, 1.12 * hs.Z, corner, segs),
-			-- Stand-up storm collar (shifted slightly +Z so it clears front of chin)
-			rrectRing(1.06 * hs.Y, 0.62 * hs.X, 0.74 * hs.Z, 0.42, segs, 0.06 * hs.Z),
-			rrectRing(1.30 * hs.Y, 0.56 * hs.X, 0.68 * hs.Z, 0.44, segs, 0.08 * hs.Z),
-		}, true, true, { [2] = true, [5] = true, [6] = true })
-		frontZ = 1.18 * hs.Z
+			rrectRing(-1.08 * hs.Y, (flareX - 0.03) * hs.X, (flareZ - 0.02) * hs.Z, corner, segs),
+			rrectRing(-0.22 * hs.Y, waistX * hs.X, 1.19 * hs.Z, corner, segs),
+			rrectRing(0.46 * hs.Y, 1.13 * hs.X, 1.22 * hs.Z, corner, segs),
+			rrectRing(0.98 * hs.Y, 1.06 * hs.X, 1.14 * hs.Z, corner, segs),
+			rrectRing(1.08 * hs.Y, 0.68 * hs.X, 0.84 * hs.Z, 0.48, segs, 0.02 * hs.Z),
+			rrectRing(1.32 * hs.Y, 0.64 * hs.X, 0.80 * hs.Z, 0.48, segs, 0.02 * hs.Z),
+		}, true, true)
+		frontZ = 1.22 * hs.Z
 	elseif shape == "Wading" then
-		-- Short cropped fishing shell sitting cleanly above waders
 		hemY = (if isFemale then -0.92 else -0.95) * hs.Y
-		local waistX = if isFemale then 1.02 else 1.08
+		local waistX = if isFemale then 1.05 else 1.10
 		body:LoftRings({
-			rrectRing(hemY, waistX * hs.X, 1.13 * hs.Z, corner, segs),
-			rrectRing(hemY + 0.12 * hs.Y, (waistX + 0.04) * hs.X, 1.17 * hs.Z, corner, segs),
-			rrectRing(0.15 * hs.Y, 1.09 * hs.X, 1.18 * hs.Z, corner, segs),
-			rrectRing(0.68 * hs.Y, 1.10 * hs.X, 1.18 * hs.Z, corner, segs),
-			rrectRing(1.02 * hs.Y, 1.03 * hs.X, 1.12 * hs.Z, corner, segs),
-			rrectRing(1.24 * hs.Y, 0.58 * hs.X, 0.70 * hs.Z, 0.42, segs, 0.06 * hs.Z),
-		}, true, true, { [2] = true, [5] = true })
-		frontZ = 1.18 * hs.Z
+			rrectRing(hemY, waistX * hs.X, 1.15 * hs.Z, corner, segs),
+			rrectRing(hemY + 0.14 * hs.Y, (waistX + 0.04) * hs.X, 1.20 * hs.Z, corner, segs),
+			rrectRing(0.18 * hs.Y, 1.13 * hs.X, 1.22 * hs.Z, corner, segs),
+			rrectRing(0.68 * hs.Y, 1.12 * hs.X, 1.21 * hs.Z, corner, segs),
+			rrectRing(1.00 * hs.Y, 1.05 * hs.X, 1.14 * hs.Z, corner, segs),
+			rrectRing(1.26 * hs.Y, 0.66 * hs.X, 0.82 * hs.Z, 0.48, segs, 0.02 * hs.Z),
+		}, true, true)
+		frontZ = 1.22 * hs.Z
 	elseif shape == "Anorak" then
 		hemY = (if isFemale then -1.12 else -1.18) * hs.Y
-		local waistX = if isFemale then 1.04 else 1.10
+		local waistX = if isFemale then 1.07 else 1.11
 		body:LoftRings({
-			rrectRing(hemY, (waistX + 0.03) * hs.X, 1.16 * hs.Z, corner, segs),
-			rrectRing(hemY + 0.12 * hs.Y, (waistX + 0.05) * hs.X, 1.18 * hs.Z, corner, segs),
-			rrectRing(-0.18 * hs.Y, waistX * hs.X, 1.18 * hs.Z, corner, segs),
-			rrectRing(0.50 * hs.Y, 1.09 * hs.X, 1.19 * hs.Z, corner, segs),
-			rrectRing(1.02 * hs.Y, 1.04 * hs.X, 1.13 * hs.Z, corner, segs),
-			rrectRing(1.26 * hs.Y, 0.58 * hs.X, 0.72 * hs.Z, 0.44, segs, 0.07 * hs.Z),
-		}, true, true, { [2] = true, [5] = true })
-		frontZ = 1.19 * hs.Z
+			rrectRing(hemY, (waistX + 0.03) * hs.X, 1.18 * hs.Z, corner, segs),
+			rrectRing(hemY + 0.14 * hs.Y, (waistX + 0.05) * hs.X, 1.21 * hs.Z, corner, segs),
+			rrectRing(-0.18 * hs.Y, waistX * hs.X, 1.21 * hs.Z, corner, segs),
+			rrectRing(0.48 * hs.Y, 1.13 * hs.X, 1.23 * hs.Z, corner, segs),
+			rrectRing(1.00 * hs.Y, 1.06 * hs.X, 1.15 * hs.Z, corner, segs),
+			rrectRing(1.28 * hs.Y, 0.66 * hs.X, 0.82 * hs.Z, 0.48, segs, 0.02 * hs.Z),
+		}, true, true)
+		frontZ = 1.23 * hs.Z
 	else
-		-- Insulated: 5 thick horizontal puffer baffles with crisp seam valleys
+		-- Insulated: 5 plush smooth pillowy horizontal puffer baffles (no sharp boxy steps!)
 		hemY = -1.16 * hs.Y
 		local slices: { { Vector3 } } = {}
-		local sharp: { [number]: boolean } = {}
 		local baffles = 5
 		local yStart, ySpan = -1.12, 2.12
-		local rIdx = 1
-		table.insert(slices, rrectRing(hemY, 1.05 * hs.X, 1.12 * hs.Z, corner, segs))
-		rIdx += 1
+		table.insert(slices, rrectRing(hemY, 1.08 * hs.X, 1.14 * hs.Z, corner, segs))
 		for b = 0, baffles - 1 do
 			local f0 = b / baffles
 			local fMid = (b + 0.5) / baffles
@@ -1333,139 +1388,226 @@ local function buildJacketTorso(parent: Instance, origin: CFrame, name: string, 
 			local y0 = (yStart + f0 * ySpan) * hs.Y
 			local yMid = (yStart + fMid * ySpan) * hs.Y
 			local y1 = (yStart + f1 * ySpan) * hs.Y
-			-- Female: soft hourglass cinch around middle baffles (always >= 1.04*hs.X so 0 torso poke-through)
 			local cinch0 = if isFemale then (1 - 0.04 * math.sin(f0 * math.pi)) else 1
 			local cinchMid = if isFemale then (1 - 0.04 * math.sin(fMid * math.pi)) else 1
 			local topTaper = if b == baffles - 1 then 0.96 else 1
-			table.insert(slices, rrectRing(y0, 1.09 * cinch0 * hs.X, 1.15 * hs.Z, corner, segs))
-			sharp[rIdx] = true
-			rIdx += 1
-			table.insert(slices, rrectRing(yMid, 1.15 * cinchMid * topTaper * hs.X, 1.25 * hs.Z, 0.34, segs))
-			rIdx += 1
+			table.insert(slices, rrectRing(y0, 1.11 * cinch0 * hs.X, 1.17 * hs.Z, corner, segs))
+			table.insert(slices, rrectRing(yMid, 1.17 * cinchMid * topTaper * hs.X, 1.26 * hs.Z, 0.47, segs))
 			if b == baffles - 1 then
-				table.insert(slices, rrectRing(y1, 1.02 * hs.X, 1.10 * hs.Z, 0.36, segs))
-				sharp[rIdx] = true
-				rIdx += 1
+				table.insert(slices, rrectRing(y1, 1.05 * hs.X, 1.12 * hs.Z, 0.47, segs))
 			end
 		end
-		-- Plush insulated stand collar
-		table.insert(slices, rrectRing(1.06 * hs.Y, 0.62 * hs.X, 0.74 * hs.Z, 0.44, segs, 0.06 * hs.Z))
-		table.insert(slices, rrectRing(1.28 * hs.Y, 0.66 * hs.X, 0.78 * hs.Z, 0.44, segs, 0.07 * hs.Z))
-		table.insert(slices, rrectRing(1.36 * hs.Y, 0.56 * hs.X, 0.68 * hs.Z, 0.44, segs, 0.07 * hs.Z))
-		body:LoftRings(slices, true, true, sharp)
-		frontZ = 1.25 * hs.Z
+		table.insert(slices, rrectRing(1.06 * hs.Y, 0.68 * hs.X, 0.84 * hs.Z, 0.48, segs, 0.02 * hs.Z))
+		table.insert(slices, rrectRing(1.26 * hs.Y, 0.72 * hs.X, 0.88 * hs.Z, 0.48, segs, 0.02 * hs.Z))
+		table.insert(slices, rrectRing(1.34 * hs.Y, 0.64 * hs.X, 0.80 * hs.Z, 0.48, segs, 0.02 * hs.Z))
+		body:LoftRings(slices, true, true)
+		frontZ = 1.26 * hs.Z
 	end
 
-	-- Raised 3D stitched seam piping (merged into Torso EditableMesh -> 0 extra EM)
-	local seamR = 0.022 * math.min(hs.X, hs.Z) * 2
+	-- Raised 3D shoulder seam piping (merged into Torso EditableMesh -> 0 extra EM)
+	local seamR = 0.020 * math.min(hs.X, hs.Z) * 2
 	for _, side in ipairs({ -1, 1 }) do
 		body:AddTubePath({
-			Vector3.new(side * 0.72 * hs.X, 1.02 * hs.Y, -0.58 * hs.Z),
+			Vector3.new(side * 0.72 * hs.X, 1.01 * hs.Y, -0.58 * hs.Z),
 			Vector3.new(side * 0.74 * hs.X, 1.04 * hs.Y, 0),
-			Vector3.new(side * 0.72 * hs.X, 1.02 * hs.Y, 0.58 * hs.Z),
+			Vector3.new(side * 0.72 * hs.X, 1.01 * hs.Y, 0.58 * hs.Z),
 		}, seamR, 6)
-		body:AddTubePath({
-			Vector3.new(side * 0.14 * hs.X, 0.94 * hs.Y, -(frontZ + 0.01)),
-			Vector3.new(side * 0.14 * hs.X, 0.00, -(frontZ + 0.01)),
-			Vector3.new(side * 0.14 * hs.X, hemY + 0.10 * hs.Y, -(frontZ + 0.01)),
-		}, seamR * 0.75, 6)
 	end
 
 	local bodyPart = body:Build(model, origin)
-	PatternTexture.Apply(bodyPart, style.Tile)
+	if not PatternTexture.Apply(bodyPart, style.Tile) then
+		bodyPart.Color = style.AccentColor
+		bodyPart.Material = Enum.Material.SmoothPlastic
+	end
 	table.insert(alive, body)
 
-	-- 0-EM Accent Parts (pockets, flaps, zippers, D-rings, hood, drawstrings, ribbons, badges)
+	-- 0-EM Tailored Style Accents, Contrast 3D Stitching (Jahitan), Oval Hem Ribs, and Crisp Emblem Patch
 	local trim = style.TrimColor
 	local acc = style.AccentColor
-	local metalColor = if isFemale then Color3.fromHex("#d4b464") else Color3.fromHex("#3a4046")
+	local stitchCol = if isFemale then Color3.fromHex("#fff6ee") else Color3.fromHex("#d8caa8")
+	local metalColor = if isFemale then Color3.fromHex("#e0c26e") else Color3.fromHex("#626b75")
+	local brassColor = Color3.fromHex("#d2ad54")
 	local fz = -frontZ
 
+	-- Helper: true-oval hem/collar rib using SpecialMesh.Cylinder (0 boxy corners!)
+	local function makeOvalTorsoBand(pName: string, wX: number, hY: number, dZ: number, yPos: number, col: Color3, zOff: number?): Part
+		local p = makeAccentPart(model, origin, pName, Vector3.new(hY, wX, dZ), CFrame.new(0, yPos, zOff or 0) * CFrame.Angles(0, 0, math.rad(90)), col)
+		local sm = Instance.new("SpecialMesh")
+		sm.MeshType = Enum.MeshType.Cylinder
+		sm.Parent = p
+		return p
+	end
+
+	-- Visible 3D contrast top-stitching along front placket (left & right of center zip/flap)
+	local placketTop = if shape == "Vest" then 0.94 else 1.02
+	local placketH = (placketTop - hemY / hs.Y) * hs.Y
+	local placketMidY = (placketTop * hs.Y + hemY) * 0.5
+	local stitchX = if shape == "Rain" then 0.16 else 0.11
+	for _, side in ipairs({ -1, 1 }) do
+		if shape ~= "Anorak" then
+			makeAccentPart(model, origin, "PlacketStitch" .. side, Vector3.new(0.024 * hs.X, placketH * 0.94, 0.03), CFrame.new(side * stitchX * hs.X, placketMidY, fz - 0.022), stitchCol, Enum.Material.SmoothPlastic, nil, true)
+		end
+	end
+	-- Contrast stitched collar lip (unified neck clearance across Rain, Wading, Anorak, Insulated — 0% head/neck clip!)
+	if shape ~= "Vest" then
+		local colY = if shape == "Insulated" then 1.32 * hs.Y elseif shape == "Rain" then 1.30 * hs.Y else 1.25 * hs.Y
+		local colW = 1.34 * hs.X
+		local colD = 1.66 * hs.Z
+		makeOvalTorsoBand("CollarRim", colW, 0.06 * hs.Y, colD, colY, trim, 0.02 * hs.Z)
+		makeOvalTorsoBand("CollarStitch", colW * 1.02, 0.022 * hs.Y, colD * 1.02, colY - 0.03 * hs.Y, stitchCol, 0.02 * hs.Z)
+	end
+
 	if shape == "Vest" then
-		-- Center zipper placket + 2 buckle straps + brass D-ring
-		makeAccentPart(model, origin, "ZipTrack", Vector3.new(0.08 * hs.X, (0.94 - hemY / hs.Y) * hs.Y, 0.05), CFrame.new(0, (0.94 * hs.Y + hemY) / 2, fz - 0.01), trim)
-		makeAccentPart(model, origin, "ZipTeeth", Vector3.new(0.035 * hs.X, (0.90 - hemY / hs.Y) * hs.Y, 0.06), CFrame.new(0, (0.90 * hs.Y + hemY) / 2, fz - 0.018), metalColor, Enum.Material.Metal)
+		-- V-neck contrast trim + center zipper placket + metallic teeth + 3D pockets with stitch lines & snaps
+		makeAccentPart(model, origin, "ZipTrack", Vector3.new(0.11 * hs.X, placketH, 0.05), CFrame.new(0, placketMidY, fz - 0.015), trim)
+		makeAccentPart(model, origin, "ZipTeeth", Vector3.new(0.036 * hs.X, placketH * 0.96, 0.06), CFrame.new(0, placketMidY, fz - 0.024), metalColor, Enum.Material.Metal)
+		makeAccentPart(model, origin, "ZipPull", Vector3.new(0.07 * hs.X, 0.13 * hs.Y, 0.07), CFrame.new(0, 0.84 * hs.Y, fz - 0.055), brassColor, Enum.Material.Metal, nil, true)
+		makeOvalTorsoBand("VestHem", 2.24 * hs.X, 0.11 * hs.Y, 2.38 * hs.Z, hemY + 0.05 * hs.Y, trim)
+		-- Signature Vest back: large utility back pouch with top flap + upper back yoke seam
+		makeAccentPart(model, origin, "VestBackSeam", Vector3.new(2.00 * hs.X, 0.032 * hs.Y, 0.045), CFrame.new(0, 0.62 * hs.Y, 1.20 * hs.Z), trim, Enum.Material.SmoothPlastic, nil, true)
+		makeAccentPart(model, origin, "VestBackPouch", Vector3.new(1.18 * hs.X, 0.56 * hs.Y, 0.22 * hs.Z), CFrame.new(0, -0.52 * hs.Y, 1.24 * hs.Z), acc, Enum.Material.SmoothPlastic, nil, true)
+		makeAccentPart(model, origin, "VestBackFlap", Vector3.new(1.14 * hs.X, 0.18 * hs.Y, 0.20 * hs.Z), CFrame.new(0, -0.26 * hs.Y, 1.27 * hs.Z), trim, Enum.Material.SmoothPlastic, nil, true)
 		if isFemale then
-			-- 2 rounded lower pockets + 2 rounded chest pockets + cute ribbon bow & trim
 			for _, side in ipairs({ -1, 1 }) do
-				makeAccentPart(model, origin, "LowPocket" .. side, Vector3.new(0.56 * hs.X, 0.46 * hs.Y, 0.14 * hs.Z), CFrame.new(side * 0.52 * hs.X, -0.52 * hs.Y, fz - 0.04), acc, Enum.Material.SmoothPlastic, nil, true)
-				makeAccentPart(model, origin, "LowFlap" .. side, Vector3.new(0.54 * hs.X, 0.13 * hs.Y, 0.14 * hs.Z), CFrame.new(side * 0.52 * hs.X, -0.32 * hs.Y, fz - 0.06), trim, Enum.Material.SmoothPlastic, nil, true)
-				makeAccentPart(model, origin, "ChestPocket" .. side, Vector3.new(0.42 * hs.X, 0.36 * hs.Y, 0.12 * hs.Z), CFrame.new(side * 0.50 * hs.X, 0.24 * hs.Y, fz - 0.03), acc, Enum.Material.SmoothPlastic, nil, true)
+				makeAccentPart(model, origin, "LowPocket" .. side, Vector3.new(0.56 * hs.X, 0.46 * hs.Y, 0.15 * hs.Z), CFrame.new(side * 0.52 * hs.X, -0.52 * hs.Y, fz - 0.04), acc, Enum.Material.SmoothPlastic, nil, true)
+				makeAccentPart(model, origin, "LowFlap" .. side, Vector3.new(0.54 * hs.X, 0.14 * hs.Y, 0.15 * hs.Z), CFrame.new(side * 0.52 * hs.X, -0.32 * hs.Y, fz - 0.06), trim, Enum.Material.SmoothPlastic, nil, true)
+				makeAccentPart(model, origin, "LowSnap" .. side, Vector3.new(0.065 * hs.X, 0.065 * hs.Y, 0.05), CFrame.new(side * 0.52 * hs.X, -0.34 * hs.Y, fz - 0.11), brassColor, Enum.Material.Metal, nil, true)
+				makeAccentPart(model, origin, "ChestPocket" .. side, Vector3.new(0.42 * hs.X, 0.36 * hs.Y, 0.13 * hs.Z), CFrame.new(side * 0.50 * hs.X, 0.20 * hs.Y, fz - 0.03), acc, Enum.Material.SmoothPlastic, nil, true)
 			end
-			-- Cute collar bow
 			makeAccentPart(model, origin, "BowL", Vector3.new(0.18 * hs.X, 0.12 * hs.Y, 0.08), CFrame.new(-0.10 * hs.X, 0.84 * hs.Y, fz - 0.04) * CFrame.Angles(0, 0, math.rad(14)), trim, Enum.Material.SmoothPlastic, nil, true)
 			makeAccentPart(model, origin, "BowR", Vector3.new(0.18 * hs.X, 0.12 * hs.Y, 0.08), CFrame.new(0.10 * hs.X, 0.84 * hs.Y, fz - 0.04) * CFrame.Angles(0, 0, math.rad(-14)), trim, Enum.Material.SmoothPlastic, nil, true)
-			makeAccentPart(model, origin, "BowKnot", Vector3.new(0.09 * hs.X, 0.09 * hs.Y, 0.09), CFrame.new(0, 0.84 * hs.Y, fz - 0.05), metalColor, Enum.Material.Metal, nil, true)
+			makeAccentPart(model, origin, "BowKnot", Vector3.new(0.09 * hs.X, 0.09 * hs.Y, 0.09), CFrame.new(0, 0.84 * hs.Y, fz - 0.05), brassColor, Enum.Material.Metal, nil, true)
 		else
-			-- 4 lower utility tackle pockets + 2 chest fly pockets + 2 front buckle straps + D-ring
 			for _, px in ipairs({ -0.68, -0.32, 0.32, 0.68 }) do
-				makeAccentPart(model, origin, "LowPocket" .. px, Vector3.new(0.28 * hs.X, 0.50 * hs.Y, 0.16 * hs.Z), CFrame.new(px * hs.X, -0.58 * hs.Y, fz - 0.04), acc)
-				makeAccentPart(model, origin, "LowFlap" .. px, Vector3.new(0.30 * hs.X, 0.15 * hs.Y, 0.18 * hs.Z), CFrame.new(px * hs.X, -0.34 * hs.Y, fz - 0.05), trim)
+				makeAccentPart(model, origin, "LowPocket" .. px, Vector3.new(0.28 * hs.X, 0.50 * hs.Y, 0.16 * hs.Z), CFrame.new(px * hs.X, -0.58 * hs.Y, fz - 0.04), acc, Enum.Material.SmoothPlastic, nil, true)
+				makeAccentPart(model, origin, "LowFlap" .. px, Vector3.new(0.30 * hs.X, 0.15 * hs.Y, 0.18 * hs.Z), CFrame.new(px * hs.X, -0.34 * hs.Y, fz - 0.055), trim, Enum.Material.SmoothPlastic, nil, true)
+				makeAccentPart(model, origin, "LowSnap" .. px, Vector3.new(0.055 * hs.X, 0.055 * hs.Y, 0.05), CFrame.new(px * hs.X, -0.36 * hs.Y, fz - 0.11), brassColor, Enum.Material.Metal, nil, true)
 			end
 			for _, side in ipairs({ -1, 1 }) do
-				makeAccentPart(model, origin, "ChestPocket" .. side, Vector3.new(0.46 * hs.X, 0.44 * hs.Y, 0.15 * hs.Z), CFrame.new(side * 0.52 * hs.X, 0.18 * hs.Y, fz - 0.04), acc)
-				makeAccentPart(model, origin, "ChestFlap" .. side, Vector3.new(0.48 * hs.X, 0.15 * hs.Y, 0.17 * hs.Z), CFrame.new(side * 0.52 * hs.X, 0.38 * hs.Y, fz - 0.05), trim)
+				makeAccentPart(model, origin, "ChestPocket" .. side, Vector3.new(0.46 * hs.X, 0.42 * hs.Y, 0.15 * hs.Z), CFrame.new(side * 0.52 * hs.X, 0.14 * hs.Y, fz - 0.04), acc, Enum.Material.SmoothPlastic, nil, true)
+				makeAccentPart(model, origin, "ChestFlap" .. side, Vector3.new(0.48 * hs.X, 0.14 * hs.Y, 0.17 * hs.Z), CFrame.new(side * 0.52 * hs.X, 0.32 * hs.Y, fz - 0.055), trim, Enum.Material.SmoothPlastic, nil, true)
+				makeAccentPart(model, origin, "ChestSnap" .. side, Vector3.new(0.06 * hs.X, 0.06 * hs.Y, 0.05), CFrame.new(side * 0.52 * hs.X, 0.30 * hs.Y, fz - 0.11), brassColor, Enum.Material.Metal, nil, true)
 			end
 			for _, by in ipairs({ -0.26, 0.24 }) do
-				makeAccentPart(model, origin, "Buckle" .. by, Vector3.new(0.22 * hs.X, 0.14 * hs.Y, 0.08), CFrame.new(0, by * hs.Y, fz - 0.05), metalColor, Enum.Material.Metal)
+				makeAccentPart(model, origin, "Buckle" .. by, Vector3.new(0.22 * hs.X, 0.13 * hs.Y, 0.08), CFrame.new(0, by * hs.Y, fz - 0.055), metalColor, Enum.Material.Metal)
 			end
-			makeAccentPart(model, origin, "DRing", Vector3.new(0.11 * hs.X, 0.11 * hs.Y, 0.05), CFrame.new(-0.52 * hs.X, 0.62 * hs.Y, fz - 0.04), Color3.fromHex("#c9a24b"), Enum.Material.Metal)
+			makeAccentPart(model, origin, "DRing", Vector3.new(0.11 * hs.X, 0.11 * hs.Y, 0.05), CFrame.new(-0.54 * hs.X, 0.62 * hs.Y, fz - 0.05), brassColor, Enum.Material.Metal)
 		end
 	elseif shape == "Rain" then
-		-- Wide vertical waterproof storm flap over front zip + snap buttons + folded back hood + lower rain pocket flaps
-		local flapH = (1.02 - hemY / hs.Y) * hs.Y
-		makeAccentPart(model, origin, "StormFlap", Vector3.new(0.24 * hs.X, flapH, 0.08), CFrame.new(0, (1.02 * hs.Y + hemY) / 2, fz - 0.03), trim)
+		-- Storm-flap placket + 5 metallic snaps + 2-layer folded back hood + slanted stitched pocket flaps + oval hem trim
+		makeAccentPart(model, origin, "StormFlap", Vector3.new(0.26 * hs.X, placketH, 0.08), CFrame.new(0, placketMidY, fz - 0.03), trim)
 		for i = 0, 4 do
 			local sy = (0.76 - i * 0.48) * hs.Y
-			makeAccentPart(model, origin, "Snap" .. i, Vector3.new(0.08 * hs.X, 0.08 * hs.Y, 0.06), CFrame.new(0.04 * hs.X, sy, fz - 0.06), metalColor, Enum.Material.Metal, nil, true)
+			makeAccentPart(model, origin, "Snap" .. i, Vector3.new(0.085 * hs.X, 0.085 * hs.Y, 0.06), CFrame.new(0.04 * hs.X, sy, fz - 0.068), brassColor, Enum.Material.Metal, nil, true)
 		end
-		-- Folded back storm hood (+Z behind collar)
-		makeAccentPart(model, origin, "BackHood", Vector3.new(1.18 * hs.X, 0.52 * hs.Y, 0.48 * hs.Z), CFrame.new(0, 0.92 * hs.Y, hs.Z * 1.18) * CFrame.Angles(math.rad(-16), 0, 0), trim, Enum.Material.SmoothPlastic, nil, true)
+		makeAccentPart(model, origin, "BackHood", Vector3.new(1.22 * hs.X, 0.54 * hs.Y, 0.50 * hs.Z), CFrame.new(0, 0.92 * hs.Y, hs.Z * 1.20) * CFrame.Angles(math.rad(-16), 0, 0), trim, Enum.Material.SmoothPlastic, nil, true)
+		makeAccentPart(model, origin, "HoodLining", Vector3.new(0.96 * hs.X, 0.34 * hs.Y, 0.32 * hs.Z), CFrame.new(0, 0.98 * hs.Y, hs.Z * 1.24) * CFrame.Angles(math.rad(-16), 0, 0), stitchCol, Enum.Material.SmoothPlastic, nil, true)
+		makeOvalTorsoBand("RainHem", (if isFemale then 2.42 else 2.28) * hs.X, 0.10 * hs.Y, (if isFemale then 2.52 else 2.42) * hs.Z, hemY + 0.05 * hs.Y, trim)
+		-- Signature Rain back: bright silver reflective safety bar across upper back
+		makeAccentPart(model, origin, "RainReflectiveBack", Vector3.new(2.04 * hs.X, 0.10 * hs.Y, 0.055), CFrame.new(0, 0.44 * hs.Y, 1.22 * hs.Z), Color3.fromHex("#dce2e8"), Enum.Material.SmoothPlastic, nil, true)
 		for _, side in ipairs({ -1, 1 }) do
-			makeAccentPart(model, origin, "RainFlap" .. side, Vector3.new(0.46 * hs.X, 0.14 * hs.Y, 0.10), CFrame.new(side * 0.56 * hs.X, -0.58 * hs.Y, fz - 0.03) * CFrame.Angles(0, 0, math.rad(side * -10)), acc)
+			makeAccentPart(model, origin, "RainFlap" .. side, Vector3.new(0.50 * hs.X, 0.15 * hs.Y, 0.12), CFrame.new(side * 0.56 * hs.X, -0.58 * hs.Y, fz - 0.04) * CFrame.Angles(0, 0, math.rad(side * -10)), trim, Enum.Material.SmoothPlastic, nil, true)
+			makeAccentPart(model, origin, "RainSnap" .. side, Vector3.new(0.065 * hs.X, 0.065 * hs.Y, 0.05), CFrame.new(side * 0.56 * hs.X, -0.60 * hs.Y, fz - 0.085), brassColor, Enum.Material.Metal, nil, true)
 		end
 	elseif shape == "Wading" then
-		-- Reinforced contrast shoulder yoke + 2 large high chest fly-box pockets with waterproof vertical zip bars + D-ring
-		makeAccentPart(model, origin, "YokeBack", Vector3.new(1.96 * hs.X, 0.34 * hs.Y, 0.14), CFrame.new(0, 0.84 * hs.Y, hs.Z * 1.14), trim)
-		makeAccentPart(model, origin, "ZipCenter", Vector3.new(0.06 * hs.X, (1.00 - hemY / hs.Y) * hs.Y, 0.06), CFrame.new(0, (1.00 * hs.Y + hemY) / 2, fz - 0.02), metalColor, Enum.Material.Metal)
-		local pw = if isFemale then 0.46 else 0.54
+		-- Full-width contrast shoulder yoke (front + back, 0 center-only ellipse dashes!) + twin high chest fly-box pockets with waterproof zips & pulls + oval neoprene waist hem
+		makeAccentPart(model, origin, "YokeBack", Vector3.new(2.02 * hs.X, 0.30 * hs.Y, 0.09), CFrame.new(0, 0.78 * hs.Y, 1.19 * hs.Z), trim, Enum.Material.SmoothPlastic, nil, true)
+		makeAccentPart(model, origin, "YokeSeamB", Vector3.new(2.02 * hs.X, 0.026 * hs.Y, 0.045), CFrame.new(0, 0.62 * hs.Y, 1.21 * hs.Z), stitchCol, Enum.Material.SmoothPlastic, nil, true)
+		makeAccentPart(model, origin, "YokeSeamF", Vector3.new(2.02 * hs.X, 0.026 * hs.Y, 0.045), CFrame.new(0, 0.72 * hs.Y, fz - 0.015), stitchCol, Enum.Material.SmoothPlastic, nil, true)
+		makeAccentPart(model, origin, "ZipCenter", Vector3.new(0.07 * hs.X, placketH, 0.06), CFrame.new(0, placketMidY, fz - 0.025), metalColor, Enum.Material.Metal)
+		local pw = if isFemale then 0.48 else 0.54
 		for _, side in ipairs({ -1, 1 }) do
-			makeAccentPart(model, origin, "FlyBox" .. side, Vector3.new(pw * hs.X, 0.62 * hs.Y, 0.18 * hs.Z), CFrame.new(side * 0.52 * hs.X, 0.18 * hs.Y, fz - 0.05), acc, Enum.Material.SmoothPlastic, nil, isFemale)
-			makeAccentPart(model, origin, "FlyZip" .. side, Vector3.new(0.05 * hs.X, 0.50 * hs.Y, 0.06), CFrame.new(side * 0.34 * hs.X, 0.18 * hs.Y, fz - 0.11), metalColor, Enum.Material.Metal)
+			makeAccentPart(model, origin, "FlyBox" .. side, Vector3.new(pw * hs.X, 0.60 * hs.Y, 0.18 * hs.Z), CFrame.new(side * 0.52 * hs.X, 0.12 * hs.Y, fz - 0.05), acc, Enum.Material.SmoothPlastic, nil, true)
+			makeAccentPart(model, origin, "FlyZip" .. side, Vector3.new(0.05 * hs.X, 0.48 * hs.Y, 0.06), CFrame.new(side * 0.34 * hs.X, 0.12 * hs.Y, fz - 0.115), metalColor, Enum.Material.Metal)
+			makeAccentPart(model, origin, "FlyPull" .. side, Vector3.new(0.07 * hs.X, 0.09 * hs.Y, 0.07), CFrame.new(side * 0.34 * hs.X, 0.34 * hs.Y, fz - 0.13), brassColor, Enum.Material.Metal, nil, true)
 		end
-		makeAccentPart(model, origin, "WaistBand", Vector3.new(2.14 * hs.X, 0.14 * hs.Y, 2.30 * hs.Z), CFrame.new(0, hemY + 0.06 * hs.Y, 0), trim)
-		makeAccentPart(model, origin, "WadingDRing", Vector3.new(0.11 * hs.X, 0.11 * hs.Y, 0.06), CFrame.new(-0.52 * hs.X, 0.64 * hs.Y, fz - 0.05), Color3.fromHex("#c9a24b"), Enum.Material.Metal)
+		makeOvalTorsoBand("WaistBand", 2.20 * hs.X, 0.16 * hs.Y, 2.36 * hs.Z, hemY + 0.06 * hs.Y, trim)
+		makeAccentPart(model, origin, "WadingDRing", Vector3.new(0.11 * hs.X, 0.11 * hs.Y, 0.06), CFrame.new(-0.54 * hs.X, 0.62 * hs.Y, fz - 0.05), brassColor, Enum.Material.Metal)
+		-- Signature Wading back: brass landing-net D-ring centered right below the rear shoulder yoke!
+		makeAccentPart(model, origin, "RearNetLoop", Vector3.new(0.12 * hs.X, 0.12 * hs.Y, 0.08), CFrame.new(0, 0.60 * hs.Y, 1.23 * hs.Z), trim)
+		makeAccentPart(model, origin, "RearNetDRing", Vector3.new(0.18 * hs.X, 0.16 * hs.Y, 0.06), CFrame.new(0, 0.52 * hs.Y, 1.25 * hs.Z), brassColor, Enum.Material.Metal, nil, true)
 	elseif shape == "Anorak" then
-		-- Pullover half-zip placket + front kangaroo pouch pocket + chest flap + back hood + twin drawstrings
-		makeAccentPart(model, origin, "HalfZipPlacket", Vector3.new(0.18 * hs.X, 0.86 * hs.Y, 0.08), CFrame.new(0, 0.58 * hs.Y, fz - 0.03), trim)
-		makeAccentPart(model, origin, "HalfZip", Vector3.new(0.04 * hs.X, 0.78 * hs.Y, 0.09), CFrame.new(0, 0.58 * hs.Y, fz - 0.04), metalColor, Enum.Material.Metal)
-		makeAccentPart(model, origin, "KangarooPouch", Vector3.new(1.26 * hs.X, 0.62 * hs.Y, 0.20 * hs.Z), CFrame.new(0, -0.52 * hs.Y, fz - 0.05), acc, Enum.Material.SmoothPlastic, nil, isFemale)
-		makeAccentPart(model, origin, "ChestFlap", Vector3.new(1.16 * hs.X, 0.22 * hs.Y, 0.14 * hs.Z), CFrame.new(0, -0.14 * hs.Y, fz - 0.07), trim, Enum.Material.SmoothPlastic, nil, isFemale)
-		makeAccentPart(model, origin, "AnorakHood", Vector3.new(1.20 * hs.X, 0.56 * hs.Y, 0.50 * hs.Z), CFrame.new(0, 0.94 * hs.Y, hs.Z * 1.18) * CFrame.Angles(math.rad(-14), 0, 0), trim, Enum.Material.SmoothPlastic, nil, true)
-		local cordColor = if isFemale then Color3.fromHex("#f5ebe4") else Color3.fromHex("#d8d2c4")
+		-- Half-zip chest placket + stitched kangaroo pouch & dual snaps + back hood + twin drawstrings with metallic aglets + oval hem
+		makeAccentPart(model, origin, "HalfZipPlacket", Vector3.new(0.20 * hs.X, 0.86 * hs.Y, 0.08), CFrame.new(0, 0.58 * hs.Y, fz - 0.03), trim)
+		makeAccentPart(model, origin, "HalfZip", Vector3.new(0.045 * hs.X, 0.78 * hs.Y, 0.09), CFrame.new(0, 0.58 * hs.Y, fz - 0.045), metalColor, Enum.Material.Metal)
+		makeAccentPart(model, origin, "HalfZipPull", Vector3.new(0.07 * hs.X, 0.12 * hs.Y, 0.08), CFrame.new(0, 0.24 * hs.Y, fz - 0.075), brassColor, Enum.Material.Metal, nil, true)
+		makeAccentPart(model, origin, "KangarooPouch", Vector3.new(1.28 * hs.X, 0.62 * hs.Y, 0.20 * hs.Z), CFrame.new(0, -0.52 * hs.Y, fz - 0.05), acc, Enum.Material.SmoothPlastic, nil, true)
+		makeAccentPart(model, origin, "ChestFlap", Vector3.new(1.18 * hs.X, 0.22 * hs.Y, 0.14 * hs.Z), CFrame.new(0, -0.14 * hs.Y, fz - 0.075), trim, Enum.Material.SmoothPlastic, nil, true)
 		for _, side in ipairs({ -1, 1 }) do
-			makeAccentPart(model, origin, "Cord" .. side, Vector3.new(0.035 * hs.X, 0.52 * hs.Y, 0.035), CFrame.new(side * 0.20 * hs.X, 0.78 * hs.Y, fz - 0.05), cordColor)
-			makeAccentPart(model, origin, "Aglet" .. side, Vector3.new(0.07 * hs.X, 0.09 * hs.Y, 0.07), CFrame.new(side * 0.20 * hs.X, 0.50 * hs.Y, fz - 0.05), metalColor, Enum.Material.Metal, nil, isFemale)
+			makeAccentPart(model, origin, "PouchSnap" .. side, Vector3.new(0.07 * hs.X, 0.07 * hs.Y, 0.06), CFrame.new(side * 0.40 * hs.X, -0.16 * hs.Y, fz - 0.13), brassColor, Enum.Material.Metal, nil, true)
+			makeAccentPart(model, origin, "Cord" .. side, Vector3.new(0.035 * hs.X, 0.52 * hs.Y, 0.035), CFrame.new(side * 0.20 * hs.X, 0.78 * hs.Y, fz - 0.055), stitchCol)
+			makeAccentPart(model, origin, "Aglet" .. side, Vector3.new(0.07 * hs.X, 0.09 * hs.Y, 0.07), CFrame.new(side * 0.20 * hs.X, 0.50 * hs.Y, fz - 0.055), brassColor, Enum.Material.Metal, nil, true)
 		end
+		makeAccentPart(model, origin, "AnorakHood", Vector3.new(1.22 * hs.X, 0.56 * hs.Y, 0.50 * hs.Z), CFrame.new(0, 0.94 * hs.Y, hs.Z * 1.20) * CFrame.Angles(math.rad(-14), 0, 0), trim, Enum.Material.SmoothPlastic, nil, true)
+		makeOvalTorsoBand("AnorakHem", 2.26 * hs.X, 0.12 * hs.Y, 2.40 * hs.Z, hemY + 0.05 * hs.Y, trim)
+		makeAccentPart(model, origin, "AnorakBackSeam", Vector3.new(2.04 * hs.X, 0.036 * hs.Y, 0.05), CFrame.new(0, 0.48 * hs.Y, 1.22 * hs.Z), trim, Enum.Material.SmoothPlastic, nil, true)
 	else
-		-- Insulated puffer: metallic full zipper, zip pull, slanted hand-warmer zip pockets, contrast waist rib
-		makeAccentPart(model, origin, "PufferZip", Vector3.new(0.07 * hs.X, (1.02 - hemY / hs.Y) * hs.Y, 0.07), CFrame.new(0, (1.02 * hs.Y + hemY) / 2, fz - 0.02), metalColor, Enum.Material.Metal)
-		makeAccentPart(model, origin, "ZipPull", Vector3.new(0.07 * hs.X, 0.14 * hs.Y, 0.08), CFrame.new(0, 0.88 * hs.Y, fz - 0.05), metalColor, Enum.Material.Metal, nil, isFemale)
-		makeAccentPart(model, origin, "WaistRib", Vector3.new(2.12 * hs.X, 0.16 * hs.Y, 2.28 * hs.Z), CFrame.new(0, hemY + 0.05 * hs.Y, 0), trim)
+		-- Insulated puffer: clean full-width recessed quilt seam lines (front + back, no center-only dashes!) + contrast zipper placket & pull + welt hand-warmer pockets + oval waist rib
+		for b = 1, 4 do
+			local ySeam = (-1.12 + (b / 5) * 2.12) * hs.Y
+			makeAccentPart(model, origin, "QuiltSeamF_" .. b, Vector3.new(2.06 * hs.X, 0.026 * hs.Y, 0.04), CFrame.new(0, ySeam, -(1.175 * hs.Z)), trim, Enum.Material.SmoothPlastic, nil, true)
+			makeAccentPart(model, origin, "QuiltSeamB_" .. b, Vector3.new(2.06 * hs.X, 0.026 * hs.Y, 0.04), CFrame.new(0, ySeam, 1.175 * hs.Z), trim, Enum.Material.SmoothPlastic, nil, true)
+		end
+		makeAccentPart(model, origin, "PufferPlacket", Vector3.new(0.14 * hs.X, placketH, 0.06), CFrame.new(0, placketMidY, fz - 0.015), trim)
+		makeAccentPart(model, origin, "PufferZip", Vector3.new(0.045 * hs.X, placketH * 0.98, 0.07), CFrame.new(0, placketMidY, fz - 0.028), metalColor, Enum.Material.Metal)
+		makeAccentPart(model, origin, "ZipPull", Vector3.new(0.075 * hs.X, 0.14 * hs.Y, 0.08), CFrame.new(0, 0.88 * hs.Y, fz - 0.06), brassColor, Enum.Material.Metal, nil, true)
+		makeOvalTorsoBand("WaistRib", 2.22 * hs.X, 0.16 * hs.Y, 2.34 * hs.Z, hemY + 0.05 * hs.Y, trim)
 		for _, side in ipairs({ -1, 1 }) do
-			makeAccentPart(model, origin, "HandZip" .. side, Vector3.new(0.05 * hs.X, 0.44 * hs.Y, 0.07), CFrame.new(side * 0.64 * hs.X, -0.46 * hs.Y, fz - 0.01) * CFrame.Angles(0, 0, math.rad(side * 14)), metalColor, Enum.Material.Metal)
+			makeAccentPart(model, origin, "HandWelt" .. side, Vector3.new(0.10 * hs.X, 0.46 * hs.Y, 0.09), CFrame.new(side * 0.62 * hs.X, -0.46 * hs.Y, fz - 0.015) * CFrame.Angles(0, 0, math.rad(side * 14)), trim, Enum.Material.SmoothPlastic, nil, true)
+			makeAccentPart(model, origin, "HandZip" .. side, Vector3.new(0.035 * hs.X, 0.40 * hs.Y, 0.08), CFrame.new(side * 0.62 * hs.X, -0.46 * hs.Y, fz - 0.045) * CFrame.Angles(0, 0, math.rad(side * 14)), brassColor, Enum.Material.Metal)
 		end
 	end
 
-	-- Embroidered pixel-art chest badge (0 EM, crisp SurfaceGui on left chest facing -Z)
+	-- Distinct Signature Emblem per Jacket Model (matching Gemini turnaround sheets: each model has its OWN emblem shape, frame, and placement!)
 	local badgeKind = badgeKindForDetail(style.Detail)
 	local isWideBadge = (badgeKind == "GoldPlate" or badgeKind == "OliveLabel" or badgeKind == "Fish")
-	local bw = (if isWideBadge then 0.42 else 0.36) * hs.X
-	local bh = (if isWideBadge then 0.22 else 0.36) * hs.Y
 	local badgeX = 0.50 * hs.X
-	local badgeY = if shape == "Wading" then 0.66 * hs.Y elseif shape == "Anorak" then 0.52 * hs.Y else 0.62 * hs.Y
-	local badgeZ = fz - (if shape == "Insulated" then 0.03 else 0.06)
-	local badgeCarrier = makeAccentPart(model, origin, name .. "Badge", Vector3.new(bw, bh, 0.01), CFrame.new(badgeX, badgeY, badgeZ), Color3.new(1, 1, 1))
+	local badgeY = 0.60 * hs.Y
+	local patchZ = fz - 0.042
+	local bw = (if isWideBadge then 0.54 else 0.44) * hs.X
+	local bh = (if isWideBadge then 0.28 else 0.44) * hs.Y
+	local patchBg = if isFemale then Color3.fromHex("#fff8f0") else Color3.fromHex("#1a222c")
+	local borderCol = brassColor
+
+	if shape == "Anorak" then
+		-- Anorak signature: large circular emblem CENTERED right on the front kangaroo pouch!
+		badgeX = 0
+		badgeY = -0.52 * hs.Y
+		patchZ = fz - 0.155
+		bw = 0.46 * hs.X
+		bh = 0.46 * hs.Y
+		makeAccentPart(model, origin, "EmblemBorder", Vector3.new(0.045, bw * 1.18, bh * 1.18), CFrame.new(badgeX, badgeY, patchZ) * CFrame.Angles(0, math.rad(90), 0), borderCol, Enum.Material.Metal, Enum.PartType.Cylinder)
+		makeAccentPart(model, origin, "EmblemBacking", Vector3.new(0.052, bw * 1.04, bh * 1.04), CFrame.new(badgeX, badgeY, patchZ - 0.006) * CFrame.Angles(0, math.rad(90), 0), patchBg, Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
+	elseif shape == "Rain" then
+		-- Rain signature: circular rubberized emblem with brushed silver rim on left chest
+		bw = 0.42 * hs.X
+		bh = 0.42 * hs.Y
+		badgeY = 0.56 * hs.Y
+		makeAccentPart(model, origin, "EmblemBorder", Vector3.new(0.045, bw * 1.18, bh * 1.18), CFrame.new(badgeX, badgeY, patchZ) * CFrame.Angles(0, math.rad(90), 0), Color3.fromHex("#cfd6de"), Enum.Material.Metal, Enum.PartType.Cylinder)
+		makeAccentPart(model, origin, "EmblemBacking", Vector3.new(0.052, bw * 1.04, bh * 1.04), CFrame.new(badgeX, badgeY, patchZ - 0.006) * CFrame.Angles(0, math.rad(90), 0), Color3.fromHex("#222a34"), Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
+	elseif shape == "Wading" then
+		-- Wading signature: gold-trimmed shield crest on upper chest right below yoke
+		bw = 0.42 * hs.X
+		bh = 0.46 * hs.Y
+		badgeY = 0.64 * hs.Y
+		makeAccentPart(model, origin, "EmblemBorder", Vector3.new(bw * 1.14, bh * 1.12, 0.045), CFrame.new(badgeX, badgeY, patchZ), brassColor, Enum.Material.Metal)
+		makeAccentPart(model, origin, "EmblemShieldTip", Vector3.new(bw * 0.72, bh * 0.42, 0.045), CFrame.new(badgeX, badgeY - bh * 0.44, patchZ), brassColor, Enum.Material.Metal, nil, true)
+		makeAccentPart(model, origin, "EmblemBacking", Vector3.new(bw * 1.00, bh * 0.98, 0.052), CFrame.new(badgeX, badgeY, patchZ - 0.006), patchBg)
+	elseif shape == "Insulated" then
+		-- Insulated signature: smooth OVAL gold-rimmed fish patch on left chest
+		bw = 0.54 * hs.X
+		bh = 0.34 * hs.Y
+		badgeY = 0.60 * hs.Y
+		makeAccentPart(model, origin, "EmblemBorder", Vector3.new(bw * 1.16, bh * 1.18, 0.048), CFrame.new(badgeX, badgeY, patchZ), brassColor, Enum.Material.Metal, nil, true)
+		makeAccentPart(model, origin, "EmblemBacking", Vector3.new(bw * 1.04, bh * 1.04, 0.054), CFrame.new(badgeX, badgeY, patchZ - 0.006), patchBg, Enum.Material.SmoothPlastic, nil, true)
+	else
+		-- Vest signature: crisp rectangular woven tackle patch on upper left chest
+		badgeY = 0.64 * hs.Y
+		makeAccentPart(model, origin, "EmblemBorder", Vector3.new(bw * 1.12, bh * 1.14, 0.04), CFrame.new(badgeX, badgeY, patchZ), stitchCol)
+		makeAccentPart(model, origin, "EmblemBacking", Vector3.new(bw * 1.02, bh * 1.02, 0.048), CFrame.new(badgeX, badgeY, patchZ - 0.006), patchBg)
+	end
+
+	local badgeCarrier = makeAccentPart(model, origin, name .. "Badge", Vector3.new(bw * 0.92, bh * 0.92, 0.01), CFrame.new(badgeX, badgeY, patchZ - 0.036), Color3.new(1, 1, 1))
 	badgeCarrier.Transparency = 1
 	PatternTexture.ApplyBadge(badgeCarrier, Enum.NormalId.Front, badgeKind)
 
@@ -1479,60 +1621,55 @@ local function buildJacketSleeve(parent: Instance, origin: CFrame, name: string,
 	model.Name = name
 
 	local ah = armHalf or ARM_DEFAULT_HS
-	local isFemale = style.Gender == "Female"
-	local corner = if isFemale then 0.46 else 0.40
-	local segs = 28
+	-- SVGS convex rule: smooth oval sleeve (corner = 0.48) removes boxy 45-deg corners so wrist watches/bracelets fit cleanly 360 deg!
+	local corner = 0.48
+	local segs = 32
 
 	local sleeve = SmoothMeshBuilder.new(name .. "Body", Color3.new(1, 1, 1), Enum.Material.Fabric)
 	sleeve.UVTile = style.TileStuds or 0.65
 
 	if style.Shape == "Insulated" then
+		-- 3 soft pillowy curved puffer chambers (no sharp boxy steps!)
 		local slices: { { Vector3 } } = {}
-		local sharp: { [number]: boolean } = {}
 		local baffles = 3
-		local rIdx = 1
-		table.insert(slices, rrectRing(-1.05 * ah.Y, 0.86 * ah.X, 0.86 * ah.Z, 0.48, segs))
-		rIdx += 1
+		table.insert(slices, rrectRing(-1.05 * ah.Y, 0.88 * ah.X, 0.88 * ah.Z, 0.48, segs))
 		for b = 0, baffles - 1 do
-			local y0 = (-0.94 + (b / baffles) * 1.84) * ah.Y
-			local yMid = (-0.94 + ((b + 0.5) / baffles) * 1.84) * ah.Y
-			local y1 = (-0.94 + ((b + 1) / baffles) * 1.84) * ah.Y
-			table.insert(slices, rrectRing(y0, 1.04 * ah.X, 1.04 * ah.Z, corner, segs))
-			if b > 0 then
-				sharp[rIdx] = true
-			end
-			rIdx += 1
-			table.insert(slices, rrectRing(yMid, 1.12 * ah.X, 1.12 * ah.Z, 0.44, segs))
-			rIdx += 1
+			local y0 = (-0.92 + (b / baffles) * 1.82) * ah.Y
+			local yMid = (-0.92 + ((b + 0.5) / baffles) * 1.82) * ah.Y
+			local y1 = (-0.92 + ((b + 1) / baffles) * 1.82) * ah.Y
+			table.insert(slices, rrectRing(y0, 1.06 * ah.X, 1.06 * ah.Z, corner, segs))
+			table.insert(slices, rrectRing(yMid, 1.13 * ah.X, 1.13 * ah.Z, 0.48, segs))
 			if b == baffles - 1 then
-				table.insert(slices, rrectRing(y1, 1.02 * ah.X, 1.02 * ah.Z, corner, segs))
-				rIdx += 1
+				table.insert(slices, rrectRing(y1, 1.04 * ah.X, 1.04 * ah.Z, corner, segs))
 			end
 		end
-		table.insert(slices, rrectRing(1.04 * ah.Y, 0.82 * ah.X, 0.82 * ah.Z, 0.48, segs))
-		sleeve:LoftRings(slices, true, true, sharp)
+		table.insert(slices, rrectRing(1.04 * ah.Y, 0.84 * ah.X, 0.84 * ah.Z, 0.48, segs))
+		sleeve:LoftRings(slices, true, true)
 	else
-		-- Tailored organic sleeve with rounded ball-joint caps at shoulder & elbow (0 stiff boxy edges when bending!)
+		-- Tailored smooth oval sleeve with rounded ball-joint caps at shoulder & elbow
 		sleeve:LoftRings({
-			rrectRing(-1.06 * ah.Y, 0.84 * ah.X, 0.84 * ah.Z, 0.48, segs),
-			rrectRing(-0.92 * ah.Y, 1.04 * ah.X, 1.04 * ah.Z, corner, segs),
-			rrectRing(-0.35 * ah.Y, 1.06 * ah.X, 1.06 * ah.Z, corner, segs),
-			rrectRing(0.45 * ah.Y, 1.06 * ah.X, 1.06 * ah.Z, corner, segs),
-			rrectRing(0.88 * ah.Y, 1.03 * ah.X, 1.03 * ah.Z, 0.44, segs),
-			rrectRing(1.05 * ah.Y, 0.82 * ah.X, 0.82 * ah.Z, 0.48, segs),
+			rrectRing(-1.06 * ah.Y, 0.86 * ah.X, 0.86 * ah.Z, 0.48, segs),
+			rrectRing(-0.92 * ah.Y, 1.06 * ah.X, 1.06 * ah.Z, corner, segs),
+			rrectRing(-0.35 * ah.Y, 1.08 * ah.X, 1.08 * ah.Z, corner, segs),
+			rrectRing(0.45 * ah.Y, 1.08 * ah.X, 1.08 * ah.Z, corner, segs),
+			rrectRing(0.88 * ah.Y, 1.05 * ah.X, 1.05 * ah.Z, 0.48, segs),
+			rrectRing(1.05 * ah.Y, 0.84 * ah.X, 0.84 * ah.Z, 0.48, segs),
 		}, true, true)
 	end
 
 	-- Raised 3D outer sleeve seam piping (merged into sleeve EditableMesh -> 0 extra EM)
-	local seamR = 0.016 * (ah.X + ah.Z)
+	local seamR = 0.015 * (ah.X + ah.Z)
 	sleeve:AddTubePath({
-		Vector3.new(0, -0.88 * ah.Y, 1.07 * ah.Z),
-		Vector3.new(0, 0, 1.09 * ah.Z),
-		Vector3.new(0, 0.84 * ah.Y, 1.06 * ah.Z),
+		Vector3.new(0, -0.88 * ah.Y, 1.08 * ah.Z),
+		Vector3.new(0, 0, 1.10 * ah.Z),
+		Vector3.new(0, 0.84 * ah.Y, 1.07 * ah.Z),
 	}, seamR, 6)
 
 	local sleevePart = sleeve:Build(model, origin)
-	PatternTexture.Apply(sleevePart, style.Tile)
+	if not PatternTexture.Apply(sleevePart, style.Tile) then
+		sleevePart.Color = style.AccentColor
+		sleevePart.Material = Enum.Material.SmoothPlastic
+	end
 	table.insert(alive, sleeve)
 
 	model.Parent = parent
@@ -1768,15 +1905,15 @@ local function buildShoe(parent: Instance, origin: CFrame, name: string, style: 
 		end
 	elseif shape == "Wading" then
 		-- Motion-safe Wading Boot: Foot mesh (1 EM) covers Foot + ribbed toe bumper + rounded ankle dome; laced shaft welds to LowerLeg in SmoothOutfitVisual!
-		local bx = (if isFemale then 1.09 else 1.12) * fx
-		local bz = (if isFemale then 1.06 else 1.09) * fz
+		local bx = (if isFemale then 1.03 else 1.09) * fx -- slimmer: 1.09/1.06 read "terlalu tebal, ga cute"
+		local bz = (if isFemale then 1.03 else 1.07) * fz
 		local midZ = -0.02 * fz
 		local heelZ = midZ + bz
 		local toeZ = midZ - bz
 		local L = bz * 2
-		local soleH = (if isFemale then 0.18 else 0.21) * H
-		local toeH = (if isFemale then 0.52 else 0.58) * H
-		local ankleCapH = 0.80 * H
+		local soleH = (if isFemale then 0.13 else 0.19) * H
+		local toeH = (if isFemale then 0.42 else 0.54) * H
+		local ankleCapH = (if isFemale then 0.70 else 0.78) * H
 
 		body:LoftRings({
 			footContourRing(floorY + soleH * 0.40, bx * 1.02, bz * 1.02, segs, midZ),
@@ -1786,9 +1923,9 @@ local function buildShoe(parent: Instance, origin: CFrame, name: string, style: 
 		}, true, true, { [2] = true })
 
 		body:LoftRings({
-			rrectRing(floorY + soleH * 0.95, shaftX * 1.04, shaftZ * 1.04, 0.42, segs, legMidZ),
-			rrectRing(floorY + toeH * 1.08, shaftX * 1.01, shaftZ * 1.01, 0.44, segs, legMidZ),
-			rrectRing(floorY + ankleCapH, shaftX * 0.90, shaftZ * 0.90, 0.48, segs, legMidZ),
+			rrectRing(floorY + soleH * 0.95, shaftX * 0.98, shaftZ * 0.98, 0.5, segs, legMidZ),
+			rrectRing(floorY + toeH * 1.08, shaftX * 0.95, shaftZ * 0.95, 0.5, segs, legMidZ),
+			rrectRing(floorY + ankleCapH, shaftX * 0.86, shaftZ * 0.86, 0.5, segs, legMidZ),
 		}, true, true)
 
 		body:AddTubePath({
@@ -1806,13 +1943,15 @@ local function buildShoe(parent: Instance, origin: CFrame, name: string, style: 
 		local soleCol = if isFemale then Color3.fromHex("#eae6ec") else Color3.fromHex("#36261c")
 		local lugCol = if isFemale then Color3.fromHex("#cfc6d4") else Color3.fromHex("#221812")
 		local bumperCol = if isFemale then acc else Color3.fromHex("#463226")
-		addCurvedSolePad("HeelPad", bx * 1.94, soleH * 1.05, L * 0.42, floorY + soleH * 0.50, heelZ - L * 0.21, soleCol)
-		addCurvedSolePad("ForePad", bx * 2.06, soleH * 0.92, L * 0.58, floorY + soleH * 0.46, heelZ - L * 0.71, soleCol)
-		addCurvedSolePad("ArchPad", bx * 1.80, soleH * 0.64, L * 0.34, floorY + soleH * 0.68, heelZ - L * 0.44, soleCol)
-		addSoleTreads(bx * 1.92, midZ, bz * 0.88, lugCol, 6)
-		makeAccentPart(model, origin, "ToeBumper", Vector3.new(bx * 1.88, toeH * 0.64, 0.40 * fz), CFrame.new(0, floorY + soleH + toeH * 0.22, toeZ + 0.20 * fz), bumperCol, Enum.Material.SmoothPlastic, nil, true)
-		for _, rx in ipairs({ -0.32, 0, 0.32 }) do
-			makeAccentPart(model, origin, "ToeRib" .. rx, Vector3.new(0.09 * fx, toeH * 0.46, 0.10 * fz), CFrame.new(rx * bx, floorY + soleH + toeH * 0.22, toeZ + 0.03 * fz), lugCol, Enum.Material.SmoothPlastic, nil, true)
+		addCurvedSolePad("HeelPad", bx * 1.90, soleH * 1.05, L * 0.42, floorY + soleH * 0.50, heelZ - L * 0.21, soleCol)
+		addCurvedSolePad("ForePad", bx * 1.94, soleH * 0.92, L * 0.58, floorY + soleH * 0.46, heelZ - L * 0.71, soleCol)
+		addCurvedSolePad("ArchPad", bx * 1.76, soleH * 0.64, L * 0.34, floorY + soleH * 0.68, heelZ - L * 0.44, soleCol)
+		addSoleTreads(bx * 1.84, midZ, bz * 0.88, lugCol, 6)
+		if not isFemale then -- the female boot's toe lump + claw-like ribs read ugly ("gundukan di depan"); she gets a clean rounded toe
+			makeAccentPart(model, origin, "ToeBumper", Vector3.new(bx * 1.88, toeH * 0.64, 0.40 * fz), CFrame.new(0, floorY + soleH + toeH * 0.22, toeZ + 0.20 * fz), bumperCol, Enum.Material.SmoothPlastic, nil, true)
+			for _, rx in ipairs({ -0.32, 0, 0.32 }) do
+				makeAccentPart(model, origin, "ToeRib" .. rx, Vector3.new(0.09 * fx, toeH * 0.46, 0.10 * fz), CFrame.new(rx * bx, floorY + soleH + toeH * 0.22, toeZ + 0.03 * fz), lugCol, Enum.Material.SmoothPlastic, nil, true)
+			end
 		end
 	else
 		-- Organic curved Boat Shoes: smooth anatomic low-cut deck moccasin + curved white sole + raised 3D moc-toe + 360 laces + heel badge
@@ -1911,8 +2050,9 @@ local function buildDeckShaft(parent: Instance, origin: CFrame, name: string, st
 	-- is a true oval on the leg's own half-extents: slight ankle waist, flared top cuff.
 	local hx, hz = hs.X, hs.Z
 	local segs = 40
-	local n = 2.3
-	local yBot, yTop = -1.16 * hs.Y, 0.20 * hs.Y -- bottom sinks into the foot's ankle dome
+	local wading = style.Shape == "Wading"
+	local n = if wading then 2.0 else 2.3 -- Wading: true ellipse = rounder/cuter (real leg is hidden, so no corners to cover)
+	local yBot, yTop = (if wading then -1.06 else -1.16) * hs.Y, (if wading then 0.24 else 0.20) * hs.Y -- bottom sinks into the foot's ankle dome; Wading is ~6% taller
 	local function ring(f: number, sx: number, sz: number): { Vector3 }
 		local pts: { Vector3 } = {}
 		local y = yBot + (yTop - yBot) * f
@@ -1925,7 +2065,7 @@ local function buildDeckShaft(parent: Instance, origin: CFrame, name: string, st
 	end
 	local mesh = SmoothMeshBuilder.new(name .. "Body", Color3.new(1, 1, 1), Enum.Material.Fabric)
 	mesh.UVTile = style.TileStuds or 0.42
-	mesh:LoftRings({ ring(0, 1.0, 1.0), ring(0.14, 1.03, 1.03), ring(0.5, 1.055, 1.05), ring(0.84, 1.04, 1.035), ring(0.96, 1.04, 1.035), ring(1.0, 0.99, 0.985) }, true, true, { [5] = true })
+	mesh:LoftRings({ ring(0, if wading then 0.93 else 1.0, if wading then 0.93 else 1.0), ring(0.14, if wading then 0.98 else 1.03, if wading then 0.98 else 1.03), ring(0.5, if wading then 1.0 else 1.055, if wading then 1.0 else 1.049), ring(0.84, if wading then 0.98 else 1.04, if wading then 0.98 else 1.035), ring(0.96, 1.04, 1.035), ring(1.0, 0.99, 0.985) }, true, true, { [5] = true })
 	local part = mesh:Build(model, origin)
 	PatternTexture.Apply(part, style.Tile)
 	table.insert(alive, mesh)
@@ -1934,7 +2074,7 @@ local function buildDeckShaft(parent: Instance, origin: CFrame, name: string, st
 end
 
 for fullKey, st in pairs(SHOE_STYLES) do
-	if st.Shape == "Deck" then
+	if st.Shape == "Deck" or st.Shape == "Wading" then
 		local api: any = SmoothFishingApparel
 		api["BuildSmoothShoeShaft" .. fullKey] = function(parent: Instance, origin: CFrame, legHalf: Vector3?): Model
 			return buildDeckShaft(parent, origin, "SmoothShoeShaft" .. fullKey, st, legHalf)
@@ -2039,6 +2179,159 @@ for _, shp in ipairs(PANTS_SHAPES) do
 		PANTS_STYLES[fullKey] = st
 		;(SmoothFishingApparel :: any)["BuildSmoothPants" .. fullKey] = function(parent: Instance, origin: CFrame, legHalf: Vector3?): Model
 			return buildPantsLeg(parent, origin, "SmoothPants" .. fullKey, st, legHalf)
+		end
+	end
+end
+
+-- 11. OBB-FITTED WRIST CHARMS & WATCHES (Slot 6: Watch, Band, Paracord, Beaded; Male vs Female themes).
+-- Built in LeftLowerArm OBB frame (origin = LowerArm center, wrist at y = -0.56 * ah.Y, -Z = front/outer wrist, -X = outer left side).
+-- Budget: 0 EditableMeshes (100% smooth Cylinder + SpecialMesh.Sphere + PatternTexture.ApplyBadge -> never consumes client EM quota!).
+local WRIST_DEFAULT_HS = Vector3.new(0.406, 0.5805, 0.451)
+SmoothFishingApparel.WristDefaultHalf = WRIST_DEFAULT_HS
+
+local function buildWristCharm(parent: Instance, origin: CFrame, name: string, style: CharmStyle, armHalf: Vector3?): Model
+	local model = Instance.new("Model")
+	model.Name = name
+
+	local ah = armHalf or WRIST_DEFAULT_HS
+	local isFemale = style.Gender == "Female"
+	local shape = style.Shape
+	local wristY = -0.56 * ah.Y
+	local mainCol = style.AccentColor
+	local trimCol = style.TrimColor
+	local metalCol = if isFemale then Color3.fromHex("#e0c26e") else Color3.fromHex("#7e868e")
+	local brassCol = Color3.fromHex("#c8a856")
+	local badgeKind = badgeKindForDetail(style.Detail)
+
+	-- True oval wrist helper (SpecialMesh.Cylinder supports independent X & Z scaling -> hugs oval R15 wrist & jacket sleeve with 0% side overhang!)
+	local function makeOvalRing(pName: string, wX: number, hY: number, dZ: number, yPos: number, col: Color3, mat: Enum.Material?): Part
+		local p = makeAccentPart(model, origin, pName, Vector3.new(hY, wX, dZ), CFrame.new(0, yPos, 0) * CFrame.Angles(0, 0, math.rad(90)), col, mat or Enum.Material.SmoothPlastic)
+		local sm = Instance.new("SpecialMesh")
+		sm.MeshType = Enum.MeshType.Cylinder
+		sm.Parent = p
+		return p
+	end
+
+	local rx = ah.X * 1.07
+	local rz = ah.Z * 1.07
+
+	if shape == "Watch" then
+		-- 1. Angler Sport Watch (Jam Pancing): true-oval smooth strap + brushed circular bezel + white dial + 3 hands + crown + clasp
+		local strapH = 0.24 * ah.Y
+		makeOvalRing("WatchStrapLoop", rx * 2.04, strapH * 1.08, rz * 2.04, wristY, trimCol)
+		makeOvalRing("WatchStrapCore", rx * 2.07, strapH * 0.86, rz * 2.07, wristY, mainCol)
+
+		-- Watch case & bezel hugging front (-Z) wrist face
+		local caseR = 0.37 * math.min(ah.X, ah.Z) * 2
+		local caseZ = -rz * 1.04 - 0.015
+		local dialRot = CFrame.Angles(0, math.rad(90), 0)
+		makeAccentPart(model, origin, "WatchBezel", Vector3.new(0.11 * ah.Z, caseR, caseR), CFrame.new(0, wristY, caseZ) * dialRot, if isFemale then brassCol else metalCol, Enum.Material.Metal, Enum.PartType.Cylinder)
+		makeAccentPart(model, origin, "WatchDial", Vector3.new(0.12 * ah.Z, caseR * 0.80, caseR * 0.80), CFrame.new(0, wristY, caseZ - 0.008) * dialRot, Color3.fromHex("#f5f7fa"), Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
+		local handZ = caseZ - 0.068 * ah.Z
+		local handCol = if isFemale then Color3.fromHex("#e06880") else Color3.fromHex("#18b8e6")
+		makeAccentPart(model, origin, "HourHand", Vector3.new(caseR * 0.26, 0.028 * ah.Y, 0.014), CFrame.new(-caseR * 0.07, wristY + caseR * 0.06, handZ) * CFrame.Angles(0, 0, math.rad(-35)), handCol)
+		makeAccentPart(model, origin, "MinHand", Vector3.new(caseR * 0.34, 0.024 * ah.Y, 0.014), CFrame.new(caseR * 0.10, wristY + caseR * 0.09, handZ - 0.003) * CFrame.Angles(0, 0, math.rad(42)), handCol)
+		makeAccentPart(model, origin, "SecHand", Vector3.new(caseR * 0.34, 0.015 * ah.Y, 0.012), CFrame.new(-caseR * 0.06, wristY - caseR * 0.10, handZ - 0.006) * CFrame.Angles(0, 0, math.rad(55)), Color3.fromHex("#f27a24"))
+		makeAccentPart(model, origin, "DialPin", Vector3.new(0.045, 0.045, 0.03), CFrame.new(0, wristY, handZ - 0.008), handCol, Enum.Material.Metal, nil, true)
+		makeAccentPart(model, origin, "WatchCrown", Vector3.new(0.08 * ah.X, 0.11 * ah.Y, 0.11 * ah.Y), CFrame.new(-caseR * 0.52, wristY, caseZ), metalCol, Enum.Material.Metal, Enum.PartType.Cylinder)
+		makeAccentPart(model, origin, "WatchClasp", Vector3.new(0.24 * ah.X, strapH * 0.88, 0.07 * ah.Z), CFrame.new(0, wristY, rz * 1.05), metalCol, Enum.Material.Metal, nil, true)
+	elseif shape == "Band" then
+		-- 2. Tactical Leather / Silicone Wristband (Gelang Band): true-oval cuff + twin trim rings + brass emblem plate + 4 rivets
+		local bandH = 0.34 * ah.Y
+		makeOvalRing("BandBody", rx * 2.04, bandH, rz * 2.04, wristY, mainCol)
+		for _, sy in ipairs({ -1, 1 }) do
+			makeOvalRing("BandTrim_" .. sy, rx * 2.08, 0.045 * ah.Y, rz * 2.08, wristY + sy * bandH * 0.36, trimCol)
+		end
+		local plateZ = -rz * 1.05
+		makeAccentPart(model, origin, "EmblemPlate", Vector3.new(0.48 * ah.X, bandH * 0.60, 0.055 * ah.Z), CFrame.new(0, wristY, plateZ), brassCol, Enum.Material.Metal)
+		for _, sx in ipairs({ -0.32, -0.20, 0.20, 0.32 }) do
+			makeAccentPart(model, origin, "Rivet_" .. tostring(sx), Vector3.new(0.052, 0.052, 0.04), CFrame.new(sx * ah.X, wristY, plateZ - 0.025 * ah.Z), metalCol, Enum.Material.Metal, nil, true)
+		end
+		local bCarrier = makeAccentPart(model, origin, "BandBadge", Vector3.new(0.22 * ah.X, 0.17 * ah.Y, 0.01), CFrame.new(0, wristY, plateZ - 0.036 * ah.Z), Color3.new(1, 1, 1))
+		bCarrier.Transparency = 1
+		PatternTexture.ApplyBadge(bCarrier, Enum.NormalId.Front, badgeKind)
+	elseif shape == "Paracord" then
+		-- 3. Braided Paracord & Compass Bracelet (True-Oval Cobra-Weave): recessed core + 26 full-height braided vertical ribs (0 flat plastic band!) + rimmed gold medallion + bronze buckle
+		local cordH = 0.32 * ah.Y
+		-- Recessed inner cord core (smaller than ribs so it ONLY closes micro-gaps and never protrudes like a flat rail!)
+		makeOvalRing("ParacordCore", rx * 1.94, cordH * 0.74, rz * 1.94, wristY, mainCol:Lerp(trimCol, 0.28))
+		-- 26 full-height braided vertical cord ribs along the true oval (rx, rz) -> crisp cobra-weave top to bottom!
+		local segs = 26
+		local perim = math.pi * (3 * (rx + rz) - math.sqrt((3 * rx + rz) * (rx + 3 * rz)))
+		local ribW = (perim / segs) * 1.24
+		for i = 0, segs - 1 do
+			local t = (i / segs) * math.pi * 2
+			local px, pz = math.cos(t) * (rx * 1.03), math.sin(t) * (rz * 1.03)
+			local tilt = if i % 2 == 0 then math.rad(8) else math.rad(-8)
+			makeAccentPart(
+				model,
+				origin,
+				"CordRib" .. i,
+				Vector3.new(0.15 * ah.X, cordH * 1.06, ribW),
+				CFrame.new(px, wristY, pz) * CFrame.Angles(0, -t, tilt),
+				if i % 2 == 0 then mainCol else mainCol:Lerp(trimCol, 0.15),
+				Enum.Material.SmoothPlastic,
+				nil,
+				true
+			)
+		end
+		-- Raised-rim circular brass compass/anchor medallion on front (-Z) + badge
+		local medR = 0.36 * math.min(ah.X, ah.Z) * 2
+		local medZ = -rz * 1.07 - 0.035
+		local dialRot = CFrame.Angles(0, math.rad(90), 0)
+		makeAccentPart(model, origin, "ParacordRim", Vector3.new(0.085 * ah.Z, medR, medR), CFrame.new(0, wristY, medZ) * dialRot, brassCol, Enum.Material.Metal, Enum.PartType.Cylinder)
+		makeAccentPart(model, origin, "ParacordFace", Vector3.new(0.092 * ah.Z, medR * 0.84, medR * 0.84), CFrame.new(0, wristY, medZ - 0.004) * dialRot, brassCol:Lerp(Color3.fromHex("#7c6228"), 0.28), Enum.Material.Metal, Enum.PartType.Cylinder)
+		local bCarrier = makeAccentPart(model, origin, "ParacordBadge", Vector3.new(medR * 0.72, medR * 0.72, 0.01), CFrame.new(0, wristY, medZ - 0.052 * ah.Z), Color3.new(1, 1, 1))
+		bCarrier.Transparency = 1
+		PatternTexture.ApplyBadge(bCarrier, Enum.NormalId.Front, badgeKind)
+		-- Chunky dark bronze quick-release snap buckle on back (+Z)
+		makeAccentPart(model, origin, "ParacordBuckle", Vector3.new(0.36 * ah.X, cordH * 1.04, 0.13 * ah.Z), CFrame.new(0, wristY, rz * 1.06), Color3.fromHex("#4a3b28"), Enum.Material.Metal)
+	else
+		-- 4. Sea-Charm Beaded Bracelet (True-Oval): thin gold inner cord + 18 touching glossy spheres + dangling gold-rimmed charm medallion
+		local pearlCol = Color3.fromHex("#f5efe4")
+		local perim = math.pi * (3 * (rx + rz) - math.sqrt((3 * rx + rz) * (rx + 3 * rz)))
+		local segs = 18
+		local beadD = (perim / segs) * 1.12
+		makeOvalRing("BeadThread", rx * 2.02, beadD * 0.30, rz * 2.02, wristY, brassCol, Enum.Material.Metal)
+		for i = 0, segs - 1 do
+			local t = (i / segs) * math.pi * 2
+			local px, pz = math.cos(t) * (rx * 1.05), math.sin(t) * (rz * 1.05)
+			local col = if i % 3 == 0 then mainCol elseif i % 3 == 1 then trimCol else pearlCol
+			makeAccentPart(model, origin, "Bead" .. i, Vector3.new(beadD, beadD, beadD), CFrame.new(px, wristY, pz), col, Enum.Material.SmoothPlastic, nil, true)
+		end
+		-- Gold jump-ring + dangling circular gold-rimmed ocean charm on front (-Z)
+		local charmZ = -rz * 1.05 - beadD * 0.42
+		local charmY = wristY - 0.18 * ah.Y
+		local charmR = 0.28 * math.min(ah.X, ah.Z) * 2
+		makeAccentPart(model, origin, "CharmBail", Vector3.new(0.055, 0.09, 0.055), CFrame.new(0, wristY - 0.05 * ah.Y, charmZ), brassCol, Enum.Material.Metal, nil, true)
+		makeAccentPart(model, origin, "CharmRim", Vector3.new(0.06 * ah.Z, charmR, charmR), CFrame.new(0, charmY, charmZ) * CFrame.Angles(0, math.rad(90), 0), brassCol, Enum.Material.Metal, Enum.PartType.Cylinder)
+		makeAccentPart(model, origin, "CharmFace", Vector3.new(0.066 * ah.Z, charmR * 0.84, charmR * 0.84), CFrame.new(0, charmY, charmZ - 0.004) * CFrame.Angles(0, math.rad(90), 0), pearlCol, Enum.Material.SmoothPlastic, Enum.PartType.Cylinder)
+		local bCarrier = makeAccentPart(model, origin, "CharmBadge", Vector3.new(charmR * 0.72, charmR * 0.72, 0.01), CFrame.new(0, charmY, charmZ - 0.042 * ah.Z), Color3.new(1, 1, 1))
+		bCarrier.Transparency = 1
+		PatternTexture.ApplyBadge(bCarrier, Enum.NormalId.Front, badgeKind)
+	end
+
+	model.Parent = parent
+	return model
+end
+
+local CHARM_SHAPES: { CharmShape } = { "Watch", "Band", "Paracord", "Beaded" }
+local CHARM_STYLES: { [string]: CharmStyle } = {}
+SmoothFishingApparel.CharmStyles = CHARM_STYLES
+
+for _, shp in ipairs(CHARM_SHAPES) do
+	for _, th in ipairs(JACKET_THEME_DEFS) do
+		local fullKey = shp .. th.Key
+		local st: CharmStyle = {
+			Gender = th.Gender,
+			Shape = shp,
+			TrimColor = th.TrimColor,
+			AccentColor = th.AccentColor,
+			Detail = th.Detail,
+		}
+		CHARM_STYLES[fullKey] = st
+		;(SmoothFishingApparel :: any)["BuildSmoothCharm" .. fullKey] = function(parent: Instance, origin: CFrame, armHalf: Vector3?): Model
+			return buildWristCharm(parent, origin, "SmoothCharm" .. fullKey, st, armHalf)
 		end
 	end
 end
