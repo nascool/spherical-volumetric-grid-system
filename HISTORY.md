@@ -36,3 +36,7 @@ Owner feedback rounds on the brown Deck boot: too big, sole too tall, sides boxy
 Root cause: the R15 `LowerLeg` is a box-cornered MeshPart, so any round shell that covers its corners must be 1.1-1.4x oversized.
 Iterations: rounded-rect shaft, oval, superellipse with pillow and corner seams, then **hide the real `LowerLeg`, snug barrel-profile shell (k about 1.0-1.05) plus a skin-colour cylinder above the cuff**.
 Last verified in Studio: the snug-oval version (shaft +3%/+2% over leg, body +8% over foot). The barrel profile is in `examples/` but was not photographed before the Studio connection dropped.
+
+## 2026-12-09 - AE86 case study
+- Added case-studies/ae86 (drivable car, 10-view silhouette carving / visual hull, 200x100 grid).
+- SVGS skill: new optional step 3b (multi-view carving) with limits; references must be labelled (photo / blueprint / AI render).

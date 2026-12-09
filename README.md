@@ -98,6 +98,13 @@ Swapping cuts and procedural themes (`PinkPolka`, `CoralMermaid`, `LavenderQuilt
 
 ---
 
+## Case Study: Toyota AE86 (not a wearable)
+SVGS also guided a drivable car built from `EditableMesh` lofts, using 10 reference views, a `200×100` grid and a **multi-view silhouette carving** check. Details, images, limits and scripts: [`case-studies/ae86/`](case-studies/ae86/README.md).
+
+![AE86 final](case-studies/ae86/images/02-final-3q-front-right.jpg)
+
+---
+
 ## Core Geometry & Motion Rules Learned
 1. **Snug + organic over boxy R15 limbs:** R15 feet/hands have sharp box corners. For closed boots and gloves, hide the underlying `Foot`/`Hand` while equipped (storing original transparency in an attribute and restoring on unequip) so the outer shell stays sleek and convex rather than oversized.
 2. **Avoid stiff boxy joints:** Use soft superellipse profiles with rounded ball-joint caps at shoulders, elbows, hips, and knees so limbs bend smoothly during run/jump animations.
@@ -128,6 +135,7 @@ Full chronological breakdown in [`HISTORY.md`](HISTORY.md).
 | `tests/FitAudit.check.luau` | Standalone pure-math test (runs headless in Lune) |
 | `skill/SKILL.md` | Reusable skill guide for AI coding agents |
 | `examples/` | Real production scripts from ReefCast (`SmoothFishingApparel.luau`, `SmoothOutfitVisual.luau` — depends on project modules, not standalone) |
+| [`case-studies/ae86/`](case-studies/ae86/README.md) | Second case study: drivable Toyota AE86 with multi-view silhouette carving (visual hull), images and scripts |
 | `docs/OUTFIT-PRINCIPLES.md` | Fit, geometry, motion, visual, and verification checklist |
 | `docs/images/` | 14 real progression photos from script-only before grid → 7× bare-foot grid → transparent fit → 4 SVGS stages → final 106-variant results |
 | [`HISTORY.md`](HISTORY.md) | Date-by-date development log |
